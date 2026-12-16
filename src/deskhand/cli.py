@@ -20,7 +20,10 @@ def main() -> int:
     p.add_argument("--model", default=os.environ.get("GEMINI_LIVE_MODEL", DEFAULT_MODEL),
                    help=f"Live model name (default {DEFAULT_MODEL}; also GEMINI_LIVE_MODEL)")
     p.add_argument("--dry-run", action="store_true", help="print actions, click nothing")
-    p.add_argument("--always-on", action="store_true", help="stream the mic all the time instead of hold-F9")
+    p.add_argument("--always-on", action="store_true", help="hands-free voice (now the default)")
+    p.add_argument("--push-to-talk", "--ptt", action="store_true", help="require holding F9 to talk")
+    p.add_argument("--headphones", action="store_true", help="allow full-duplex mic while speaking")
+    p.add_argument("--no-ui", action="store_true", help="disable the Dynamic Island floating HUD")
     p.add_argument("--mute", action="store_true", help="do not play the model's voice (read the text instead)")
     args = p.parse_args()
     if sys.platform != "win32" and not args.dry_run:

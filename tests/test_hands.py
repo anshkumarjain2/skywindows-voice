@@ -30,9 +30,15 @@ def test_grid_respects_monitor_offset():
 def test_basic_actions_succeed_in_dry_run():
     h, _ = dry()
     assert run(h.execute("click", {"x": 500, "y": 500})) == OK
+    assert run(h.execute("click_element", {"name": "Submit", "index": 2})) == OK
+    assert "elements" in run(h.execute("get_ui_elements", {}))
+    assert run(h.execute("drag", {"from_x": 100, "from_y": 100, "to_x": 400, "to_y": 400})) == OK
     assert run(h.execute("type_text", {"text": "héllo", "press_enter": True})) == OK
-    assert run(h.execute("hotkey", {"keys": "ctrl+s"})) == OK
+    assert run(h.execute("hotkey", {"keys": "ctrl+s", "repeat": 2})) == OK
     assert run(h.execute("scroll", {"direction": "down", "amount": 3, "x": 500, "y": 500})) == OK
+    assert run(h.execute("focus_window", {"title": "Notepad"})) == OK
+    assert run(h.execute("close_window", {"title": "Notepad"})) == OK
+    assert "windows" in run(h.execute("list_windows", {}))
     assert run(h.execute("wait", {"seconds": 0})) == OK
 
 
@@ -49,6 +55,21 @@ def test_key_names_are_normalised():
     assert Hands.parse_keys("Control + S") == ["ctrl", "s"]
     assert Hands.parse_keys("Windows") == ["win"]
     assert Hands.parse_keys("ESCAPE") == ["esc"]
+    assert Hands.parse_keys("ctrl+plus") == ["ctrl", "add"]
+    assert Hands.parse_keys("ctrl+minus") == ["ctrl", "subtract"]
+
+
+def test_fuzzy_ui_element_matching():
+    els = [
+        {"name": "Settings", "type": "Button", "x": 900, "y": 50},
+        {"name": "Untitled", "type": "ListItem", "x": 200, "y": 300},
+        {"name": "Untitled", "type": "ListItem", "x": 500, "y": 300},
+        {"name": "Lec-2: Introduction to DBMS (Database Management System) With Real life examples", "type": "Hyperlink", "x": 300, "y": 400},
+    ]
+    matched = Hands.match_ui_element(els, "Lec- 2: Introduction to DBMS With real life examples")
+    assert matched is not None and matched["x"] == 300
+    second = Hands.match_ui_element(els, "Untitled", index=2)
+    assert second is not None and second["x"] == 500
 
 
 def test_talk_and_stop_keys_are_reserved():

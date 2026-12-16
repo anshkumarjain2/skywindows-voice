@@ -8,6 +8,7 @@ import re
 HOTKEY_ALIASES = {
     "windows": "win", "super": "win", "escape": "esc", "return": "enter", "del": "delete",
     "control": "ctrl", "option": "alt", "pgup": "pageup", "pgdn": "pagedown", "spacebar": "space",
+    "plus": "add", "minus": "subtract", "equal": "=", "equals": "=",
 }
 BLOCKED_KEYS = {"f9", "f12"}  # reserved for talk / stop so the model cannot press them
 DANGEROUS_COMBOS = {

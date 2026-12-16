@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import threading
 
 from .constants import JPEG_QUALITY, MAX_FRAME_WIDTH
 
@@ -16,16 +17,23 @@ class Screen:
         with mss.mss() as sct:
             mon = sct.monitors[1]
         self.rect = (mon["left"], mon["top"], mon["width"], mon["height"])
+        self._tls = threading.local()
+
+    def _sct(self):
+        sct = getattr(self._tls, "sct", None)
+        if sct is None:
+            import mss
+
+            sct = mss.mss()
+            self._tls.sct = sct
+        return sct
 
     def frame(self, cursor_fn=None):
         """Return (jpeg bytes, 64x36 grayscale thumbnail). Runs in a worker thread."""
-        import mss
         from PIL import Image, ImageDraw
 
         left, top, width, height = self.rect
-        # A fresh mss object per grab: on Windows it is tied to the thread that made it.
-        with mss.mss() as sct:
-            shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
+        shot = self._sct().grab({"left": left, "top": top, "width": width, "height": height})
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         scale = min(1.0, MAX_FRAME_WIDTH / img.width)
         if scale < 1.0:
@@ -39,8 +47,8 @@ class Screen:
             d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(255, 0, 0), width=2)
             d.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=(255, 0, 0))
         buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=JPEG_QUALITY)
-        return buf.getvalue(), img.convert("L").resize((64, 36))
+        img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=False)
+        return buf.getvalue(), img.convert("L").resize((64, 36), Image.NEAREST)
 
 
 class ChangeGate:

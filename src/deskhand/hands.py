@@ -18,7 +18,15 @@ from .safety import (
     URL_RE,
 )
 from .tools import TOOL_NAMES
-
+from .winapi import (
+    close_window,
+    focus_window,
+    get_foreground_window_title,
+    get_ui_elements,
+    launch_app,
+    list_open_windows,
+    send_unicode_text,
+)
 
 OK = {"result": "ok"}
 
@@ -32,11 +40,12 @@ class Hands:
         self.confirm = confirm
         self.on_failsafe = on_failsafe
         self.pg = None
+        self._last_opened: tuple[str, float] = ("", 0.0)
         if not dry_run:
             import pyautogui
 
             pyautogui.FAILSAFE = True  # mouse into a screen corner aborts
-            pyautogui.PAUSE = 0.05
+            pyautogui.PAUSE = 0.01
             self.pg = pyautogui
 
     def cursor(self):
@@ -58,9 +67,9 @@ class Hands:
                 return {"error": "the user stopped you by moving the mouse to a corner"}
             return {"error": f"{type(exc).__name__}: {exc}"}
 
-    def _px(self, args: dict) -> tuple[int, int]:
-        x = min(max(float(args["x"]), 0.0), 1000.0)
-        y = min(max(float(args["y"]), 0.0), 1000.0)
+    def _px(self, args: dict, x_key: str = "x", y_key: str = "y") -> tuple[int, int]:
+        x = min(max(float(args[x_key]), 0.0), 1000.0)
+        y = min(max(float(args[y_key]), 0.0), 1000.0)
         return (
             self.left + round(x / 1000 * (self.width - 1)),
             self.top + round(y / 1000 * (self.height - 1)),
@@ -78,12 +87,102 @@ class Hands:
         self._log(f"click {button} x{clicks} at ({px}, {py})")
         if not self.dry_run:
             await asyncio.to_thread(
-                self.pg.click, px, py, clicks=clicks, interval=0.1, button=button, duration=0.1
+                self.pg.click, px, py, clicks=clicks, interval=0.03, button=button, duration=0.0
             )
         return OK
 
+    async def _do_get_ui_elements(self, a: dict) -> dict:
+        query = str(a.get("query", "")).strip()
+        self._log(f"read UI elements{f' ({query!r})' if query else ''}")
+        if self.dry_run:
+            return {"active_window": "", "elements": []}
+        rect = (self.left, self.top, self.width, self.height)
+        els = await asyncio.to_thread(get_ui_elements, rect, 60, 800, query)
+        return {"active_window": await asyncio.to_thread(get_foreground_window_title), "elements": els}
+
+    @staticmethod
+    def match_ui_element(elements: list[dict], query: str, index: int = 1) -> dict | None:
+        """Find matching UI element (1-based index in visual order) using normalized token matching."""
+        def norm(s: str) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+        qn = norm(query)
+        if not qn:
+            return None
+        q_tokens = qn.split()
+        exact: list[dict] = []
+        starts: list[dict] = []
+        contains: list[dict] = []
+        fuzzy: list[tuple[float, dict]] = []
+        for e in elements:
+            en = norm(str(e.get("name", "")))
+            if not en:
+                continue
+            if en == qn:
+                exact.append(e)
+            elif en.startswith(qn):
+                starts.append(e)
+            elif qn in en:
+                contains.append(e)
+            else:
+                e_tokens = set(en.split())
+                hits = sum(1 for tok in q_tokens if tok in e_tokens)
+                ratio = hits / len(q_tokens)
+                if hits > 0 and (ratio >= 0.7 or hits >= min(3, len(q_tokens))):
+                    fuzzy.append((-ratio, e))
+        # Preserve visual order within tiers so index=2 reliably picks the 2nd item on screen.
+        candidates = exact or starts or contains or [e for _, e in sorted(fuzzy, key=lambda x: x[0])]
+        if not candidates:
+            return None
+        pos = min(max(index, 1), len(candidates)) - 1
+        return candidates[pos]
+
+    async def _do_click_element(self, a: dict) -> dict:
+        name = str(a.get("name", "")).strip()
+        if not name:
+            return {"error": "element name is required"}
+        button = str(a.get("button", "left")).lower()
+        if button not in {"left", "right"}:
+            return {"error": "button must be left or right"}
+        clicks = min(max(int(a.get("clicks", 1)), 1), 2)
+        index = min(max(int(a.get("index", 1)), 1), 20)
+        self._log(f"click element {name!r}" + (f" #{index}" if index > 1 else ""))
+        if self.dry_run:
+            return OK
+        rect = (self.left, self.top, self.width, self.height)
+        els = await asyncio.to_thread(get_ui_elements, rect, 120, 800, "")
+        target = self.match_ui_element(els, name, index=index)
+        if not target:
+            return {"error": f"no UI element matching {name!r}", "available": els[:25]}
+        px, py = self._px(target)
+        await asyncio.to_thread(
+            self.pg.click, px, py, clicks=clicks, interval=0.03, button=button, duration=0.0
+        )
+        return {"result": "ok", "clicked": target}
+
+    async def _do_drag(self, a: dict) -> dict:
+        sx, sy = self._px(a, "from_x", "from_y")
+        tx, ty = self._px(a, "to_x", "to_y")
+        button = str(a.get("button", "left")).lower()
+        if button not in {"left", "right"}:
+            return {"error": "button must be left or right"}
+        self._log(f"drag {button} ({sx}, {sy}) -> ({tx}, {ty})")
+        if not self.dry_run:
+            await asyncio.to_thread(self._drag_sync, sx, sy, tx, ty, button)
+        return OK
+
+    def _drag_sync(self, sx: int, sy: int, tx: int, ty: int, button: str) -> None:
+        self.pg.moveTo(sx, sy, duration=0.0)
+        self.pg.mouseDown(button=button)
+        time.sleep(0.04)
+        self.pg.moveTo(tx, ty, duration=0.18)
+        time.sleep(0.03)
+        self.pg.mouseUp(button=button)
+
     async def _do_type_text(self, a: dict) -> dict:
         text = str(a.get("text", ""))[:2000]
+        if "\t" in text and "\\n" in text and ":\\" not in text:
+            text = text.replace("\\n", "\n")
         enter = bool(a.get("press_enter", False))
         self._log(f"type {text[:60]!r}{' + Enter' if enter else ''}")
         if not self.dry_run:
@@ -91,10 +190,13 @@ class Hands:
         return OK
 
     def _type_sync(self, text: str, enter: bool) -> None:
-        if text and text.isascii():
-            self.pg.write(text, interval=0.01)
-        elif text:
-            self._paste(text)  # non-ASCII: paste via the clipboard (replaces your clipboard)
+        if text:
+            if sys.platform == "win32" and send_unicode_text(text):
+                pass
+            elif text.isascii():
+                self.pg.write(text, interval=0.0)
+            else:
+                self._paste(text)
         if enter:
             self.pg.press("enter")
 
@@ -108,7 +210,7 @@ class Hands:
             root.clipboard_append(text)
             root.update()
             self.pg.hotkey("ctrl", "v")
-            time.sleep(0.2)
+            time.sleep(0.1)
         finally:
             root.destroy()
 
@@ -127,24 +229,32 @@ class Hands:
             bad = [k for k in keys if k not in self.pg.KEYBOARD_KEYS]
             if bad:
                 return {"error": f"unknown key name(s): {', '.join(bad)}"}
+        repeat = min(max(int(a.get("repeat", 1)), 1), 10)
         combo = "+".join(keys)
         if frozenset(keys) in DANGEROUS_COMBOS and not await self.confirm(f"press {combo}"):
             return {"error": "the user declined"}
-        self._log(f"press {combo}")
+        self._log(f"press {combo}" + (f" x{repeat}" if repeat > 1 else ""))
         if not self.dry_run:
-            await asyncio.to_thread(self.pg.hotkey, *keys)
+            def _press() -> None:
+                for i in range(repeat):
+                    self.pg.hotkey(*keys)
+                    if repeat > 1 and i + 1 < repeat:
+                        time.sleep(0.03)
+            await asyncio.to_thread(_press)
+            if keys == ["win"]:
+                await asyncio.sleep(0.28)  # let Start Menu open before chained typing
         return OK
 
     async def _do_scroll(self, a: dict) -> dict:
         direction = str(a.get("direction", "down")).lower()
         if direction not in {"up", "down"}:
             return {"error": "direction must be up or down"}
-        amount = min(max(int(a.get("amount", 5)), 1), 20)
+        amount = min(max(int(a.get("amount", 5)), 1), 40)
         point = self._px(a) if "x" in a and "y" in a else None
         self._log(f"scroll {direction} {amount}" + (f" at {point}" if point else ""))
         if not self.dry_run:
             if point:
-                await asyncio.to_thread(self.pg.moveTo, point[0], point[1], 0.1)
+                await asyncio.to_thread(self.pg.moveTo, point[0], point[1], 0.0)
             # On Windows pyautogui sends this as a raw wheel delta: 120 = one notch.
             await asyncio.to_thread(self.pg.scroll, amount * 120 * (1 if direction == "up" else -1))
         return OK
@@ -157,13 +267,71 @@ class Hands:
         key = name.lower().removesuffix(".exe")
         if not is_url and key in RISKY_APPS and not await self.confirm(f"open {name}"):
             return {"error": "the user declined"}
+        dedup_key = name.lower().rstrip("/") if is_url else key
+        now = time.monotonic()
+        if not self.dry_run and dedup_key == self._last_opened[0] and (now - self._last_opened[1]) < 3.0:
+            self._log(f"skip duplicate open {name}")
+            matched = "" if is_url else (await asyncio.to_thread(focus_window, key) or "")
+            return {"result": "ok", "note": f"{name} was already launched moments ago", "focused": matched}
         self._log(f"open {name}")
         if not self.dry_run:
             if sys.platform != "win32":
                 return {"error": "open_app only works on Windows"}
-            await asyncio.to_thread(os.startfile, name)  # ShellExecute: no shell, no arguments
-            await asyncio.sleep(1.0)
+            before_fg = await asyncio.to_thread(get_foreground_window_title)
+            before_hwnds = {w["hwnd"] for w in await asyncio.to_thread(list_open_windows, 30)}
+            if is_url:
+                await asyncio.to_thread(os.startfile, name)
+                launched = name
+            else:
+                ok, launched = await asyncio.to_thread(launch_app, name)
+                if not ok:
+                    return {"error": launched}
+            self._last_opened = (dedup_key, time.monotonic())
+            # Wait just until a new window appears or foreground changes (up to 1.2s).
+            for _ in range(12):
+                await asyncio.sleep(0.1)
+                cur_fg = await asyncio.to_thread(get_foreground_window_title)
+                cur_hwnds = {w["hwnd"] for w in await asyncio.to_thread(list_open_windows, 30)}
+                if (cur_fg and cur_fg != before_fg) or (cur_hwnds - before_hwnds):
+                    break
+            return {"result": "ok", "launched": launched}
         return OK
+
+    async def _do_focus_window(self, a: dict) -> dict:
+        title = str(a.get("title", "")).strip()
+        if not title:
+            return {"error": "title is required"}
+        self._log(f"focus window {title!r}")
+        if self.dry_run:
+            return OK
+        matched = await asyncio.to_thread(focus_window, title)
+        if not matched:
+            open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
+            return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
+        return {"result": "ok", "focused": matched}
+
+    async def _do_close_window(self, a: dict) -> dict:
+        title = str(a.get("title", "")).strip()
+        if not title:
+            return {"error": "title is required"}
+        self._log(f"close window {title!r}")
+        if self.dry_run:
+            return OK
+        closed = await asyncio.to_thread(close_window, title)
+        if not closed:
+            open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
+            return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
+        return {"result": "ok", "closed": closed}
+
+    async def _do_list_windows(self, _a: dict) -> dict:
+        self._log("list windows")
+        if self.dry_run:
+            return {"windows": [], "active": ""}
+        wins = await asyncio.to_thread(list_open_windows, 20)
+        return {
+            "active": get_foreground_window_title(),
+            "windows": [{"title": w["title"], "active": w["active"]} for w in wins],
+        }
 
     async def _do_wait(self, a: dict) -> dict:
         await asyncio.sleep(min(max(float(a.get("seconds", 1)), 0.0), 5.0))

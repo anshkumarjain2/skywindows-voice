@@ -7,9 +7,12 @@ WS_URL = (
 )
 MIC_RATE = 16_000  # Gemini Live takes 16 kHz mono PCM16 in
 SPEAKER_RATE = 24_000  # and sends 24 kHz mono PCM16 back
+MIC_CHUNK_MS = 20  # 20 ms chunks keep capture latency low
 MAX_FRAME_WIDTH = 1280
-JPEG_QUALITY = 70
-MIN_FRAME_GAP = 1.0  # the Live API caps video at 1 frame per second
+JPEG_QUALITY = 82
+MIN_FRAME_GAP = 0.65  # pacing between background frames
+ACTION_FRAME_GAP = 0.30  # minimum gap before a forced post-action frame
 ACTIVE_WINDOW = 15.0  # seconds after talking or acting during which changed frames are sent
+SPEAKER_TAIL_SECONDS = 0.28  # echo-guard tail after speaker playback finishes
 VK_TALK = 0x78  # F9
 VK_STOP = 0x7B  # F12

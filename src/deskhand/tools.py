@@ -22,6 +22,52 @@ TOOLS = [
         },
     },
     {
+        "name": "click_element",
+        "description": (
+            "Find an interactive UI element (button, link, tab, file card, profile, menu item, input field) in the "
+            "active window by its visible name/label and click its exact center. Use index (1, 2, 3...) when "
+            "multiple items share a name (e.g. second file or second video)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "visible label or partial text of the element"},
+                "index": {"type": "integer", "description": "1-based match index in visual order (default 1)"},
+                "button": {"type": "string", "description": "left (default) or right"},
+                "clicks": {"type": "integer", "description": "1 (default) or 2"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "get_ui_elements",
+        "description": (
+            "List interactive UI elements (buttons, inputs, links, tabs, list items) in the active window "
+            "with their exact 0-1000 coordinates. Pass an optional query filter to find specific items fast."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "optional substring filter (e.g. 'video', 'save')"},
+            },
+        },
+    },
+    {
+        "name": "drag",
+        "description": "Drag the mouse from (from_x, from_y) to (to_x, to_y) on the 0-1000 grid.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "from_x": {"type": "number", "description": "0-1000 start x"},
+                "from_y": {"type": "number", "description": "0-1000 start y"},
+                "to_x": {"type": "number", "description": "0-1000 end x"},
+                "to_y": {"type": "number", "description": "0-1000 end y"},
+                "button": {"type": "string", "description": "left (default) or right"},
+            },
+            "required": ["from_x", "from_y", "to_x", "to_y"],
+        },
+    },
+    {
         "name": "type_text",
         "description": "Type text into whatever has keyboard focus. Click the field first if needed.",
         "parameters": {
@@ -36,23 +82,31 @@ TOOLS = [
     {
         "name": "hotkey",
         "description": (
-            "Press a key or key combination, joined with +. Examples: 'enter', 'ctrl+s', "
-            "'alt+tab', 'win', 'ctrl+shift+t', 'esc', 'pagedown'. Windows uses ctrl, not cmd."
+            "Press a key or key combination, joined with +. Examples: 'enter', 'tab', 'backspace', "
+            "'ctrl+s', 'ctrl+l', 'ctrl+f', 'alt+tab', 'win', 'ctrl+shift+t', 'esc', 'pagedown'. "
+            "Use repeat (1-10) to press the same shortcut multiple times in one call (e.g. ctrl+t repeat=4). "
+            "Windows uses ctrl, not cmd."
         ),
         "parameters": {
             "type": "object",
-            "properties": {"keys": {"type": "string"}},
+            "properties": {
+                "keys": {"type": "string"},
+                "repeat": {"type": "integer", "description": "times to press (1-10, default 1)"},
+            },
             "required": ["keys"],
         },
     },
     {
         "name": "scroll",
-        "description": "Scroll the mouse wheel, optionally after moving the pointer to x,y (0-1000 grid).",
+        "description": (
+            "Scroll the mouse wheel, optionally after moving the pointer to x,y (0-1000 grid). "
+            "Use a larger amount (e.g. 12-25) in one call instead of calling scroll multiple times."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "direction": {"type": "string", "description": "up or down"},
-                "amount": {"type": "integer", "description": "wheel notches, 1-20 (default 5)"},
+                "amount": {"type": "integer", "description": "wheel notches, 1-40 (default 5)"},
                 "x": {"type": "number"},
                 "y": {"type": "number"},
             },
@@ -62,13 +116,45 @@ TOOLS = [
     {
         "name": "open_app",
         "description": (
-            "Open an app by its short name (notepad, calc, chrome, msedge, excel, winword, explorer) "
-            "or open a website by its full http(s) URL. If a name fails, use hotkey 'win' then type_text."
+            "Open any installed Windows app by name (notepad, calc, chrome, msedge, claude, phone link, "
+            "spotify, explorer) or open a website directly by its full http(s) URL (e.g. https://www.youtube.com)."
         ),
         "parameters": {
             "type": "object",
             "properties": {"name": {"type": "string"}},
             "required": ["name"],
+        },
+    },
+    {
+        "name": "focus_window",
+        "description": (
+            "Bring an already-open window to the front by partial title (e.g. 'Chrome', 'Notepad', "
+            "'Visual Studio Code', 'Claude'). Much faster and more reliable than clicking the taskbar."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string", "description": "partial window title to match"}},
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "close_window",
+        "description": (
+            "Close an open app window cleanly by partial title (e.g. 'Chrome', 'Excel', 'Notepad'). "
+            "Prefer this over alt+f4 when the user asks to close an app."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string", "description": "partial window title to close"}},
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "list_windows",
+        "description": "List open visible windows and which one currently has focus.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
         },
     },
     {

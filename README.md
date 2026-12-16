@@ -21,15 +21,16 @@ deskhand --dry-run     # first run: shows what it WOULD do, clicks nothing
 deskhand               # for real
 ```
 
-Hold **F9** and talk, for example: *"Open Notepad and type a shopping list: milk, eggs, bread."* Use headphones so the mic does not hear the assistant.
+Just speak naturally—**Wind** runs hands-free by default with a floating **Dynamic Island** HUD at the top-center of your screen (for example: *"Open Notepad and type a shopping list: milk, eggs, bread."*). Built-in echo-gating pauses mic streaming while Wind speaks so it works even on laptop speakers without headphones.
 
-| Key | What it does |
+| Control | What it does |
 | --- | --- |
-| **F9** (hold) | Talk. The mic only streams while you hold it. |
-| **F12** | Stop everything. |
+| **Speak naturally** | Hands-free (`AUTO`) mode with local speech detection and echo-gating. |
+| **F9** (tap) or **Mode pill** | Toggle mute/listen or interrupt mid-reply (`AUTO` / `F9` / `MUTE`). |
+| **F12** or **`×`** button | Stop everything. |
 | Mouse into a screen corner | Emergency stop. |
 
-Options: `--dry-run` (click nothing), `--always-on` (no key needed to talk), `--mute` (read replies instead of hearing them), `--model NAME`. See [configuration](#configuration).
+Options: `--dry-run` (click nothing), `--push-to-talk` / `--ptt` (require holding F9), `--headphones` (full-duplex mic while speaking), `--no-ui` (disable the Dynamic Island HUD), `--mute` (read replies instead of hearing them), `--model NAME`. See [configuration](#configuration).
 
 ## How it works
 
@@ -51,9 +52,9 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 ## What the model can do
 
-`click` · `type_text` · `hotkey` · `scroll` · `open_app` · `wait`
+`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `close_window` · `list_windows` · `wait`
 
-Coordinates use a 0 to 1000 grid over the screen, so they do not depend on your resolution or display scaling.
+Coordinates use a 0 to 1000 grid over the screen, so they do not depend on your resolution or display scaling. Windows UI Automation (`click_element`, `get_ui_elements`) targets buttons, links, tabs, and fields directly by name, and `open_app` resolves installed desktop and Store apps as well as `http(s)` URLs.
 
 ## Safety
 
@@ -81,7 +82,9 @@ These go to Google's Gemini Live API using your key. Free-tier terms may allow G
 | --- | --- | --- |
 | API key | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | required |
 | Model | `--model NAME` or `GEMINI_LIVE_MODEL` | `gemini-4-live` |
-| Talk mode | `--always-on` for no key needed | hold F9 |
+| Talk mode | `--push-to-talk` for hold-F9 | hands-free (`AUTO`) |
+| Dynamic Island HUD | `--no-ui` to disable | on |
+| Full-duplex | `--headphones` for barge-in | echo-guarded |
 | Voice replies | `--mute` to turn them off | on |
 | Dry run | `--dry-run` | off |
 
@@ -93,15 +96,16 @@ If the connection is refused, the model name is the first thing to check. See [d
 src/deskhand/
   cli.py        command line and argument parsing
   app.py        start-up, key polling, connection loop with reconnects
-  live.py       one Gemini Live session: setup, events, mic/frame streaming, tool calls
+  island.py     native layered Dynamic Island floating HUD
+  live.py       one Gemini Live session: setup, events, VAD mic/frame streaming, tool calls
   hands.py      runs tool calls on the PC, validating every argument
   safety.py     the policy lists (blocked keys, risky apps, allowed patterns)
   tools.py      the tool declarations the model sees
-  prompt.py     the system prompt
+  prompt.py     the Wind system prompt
   screen.py     screen capture, JPEG encoding, change detection
-  audio.py      microphone in, speaker out
-  winapi.py     the few Windows-only calls
-  console.py    terminal output and confirmation prompts
+  audio.py      microphone in, speaker out, PCM energy level
+  winapi.py     Windows UI Automation, SendInput, Start Apps launcher, window helpers
+  console.py    terminal output and Dynamic Island/console confirmation prompts
 tests/          fakes for screen, mic, mouse and network: no hardware needed
 docs/           architecture, safety, troubleshooting
 ```

@@ -1,4 +1,4 @@
-"""Everything that prints to, or asks the user through, the terminal."""
+"""Everything that prints to, or asks the user through, the terminal or Dynamic Island."""
 
 from __future__ import annotations
 
@@ -19,3 +19,31 @@ async def ask_console(what: str) -> bool:
         print("(no answer: denied)")
         return False
     return answer.strip().lower() in {"y", "yes"}
+
+
+def make_confirmer(island):
+    """Return an async confirmer that uses the Dynamic Island buttons (and terminal if interactive)."""
+
+    async def confirm(what: str) -> bool:
+        has_tty = bool(sys.stdin and hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
+        island_task = asyncio.create_task(island.confirm(what, timeout=30.0))
+        if not has_tty:
+            res = await island_task
+            if res is None:
+                return await ask_console(what)
+            say(f"  [island] {what}: {'allowed' if res else 'denied'}")
+            return bool(res)
+
+        console_task = asyncio.create_task(ask_console(what))
+        done, pending = await asyncio.wait(
+            {island_task, console_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        first = next(iter(done))
+        result = first.result()
+        if first is island_task and result is None:
+            return await console_task
+        for t in pending:
+            t.cancel()
+        return bool(result)
+
+    return confirm

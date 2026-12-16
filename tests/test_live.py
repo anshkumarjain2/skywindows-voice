@@ -135,3 +135,83 @@ def test_an_idle_screen_sends_no_frames():
     except asyncio.TimeoutError:
         pass
     assert [m for m in ws.sent if "realtimeInput" in m] == []
+
+
+def test_speaker_echo_guard_skips_mic_when_playing():
+    session, ws, shared, speaker, mic_q = make_session([(0, {"setupComplete": {}})])
+    speaker.is_playing = True
+    shared.talking = True
+    shared.full_duplex = False
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        await asyncio.sleep(0.1)
+        mic_q.put_nowait(b"\x00\x01" * 320)
+        await asyncio.sleep(0.1)
+        speaker.is_playing = False
+        mic_q.put_nowait(b"\x00\x02" * 320)
+        await asyncio.sleep(0.15)
+        runner.cancel()
+        try:
+            await runner
+        except asyncio.CancelledError:
+            pass
+
+    run(scenario())
+    audios = [m["realtimeInput"]["audio"] for m in ws.sent if "realtimeInput" in m and "audio" in m["realtimeInput"]]
+    assert len(audios) == 1
+    assert base64.b64decode(audios[0]["data"]) == b"\x00\x02" * 320
+
+
+def test_vad_gate_ignores_silence_and_flushes_preroll_on_speech():
+    session, ws, shared, _, mic_q = make_session([(0, {"setupComplete": {}})])
+    shared.talking = True
+    shared.vad_gate = True
+
+    quiet = b"\x00\x00" * 320
+    loud = b"\x00\x10" * 320
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        await asyncio.sleep(0.1)
+        # Quiet ambient chunks should not trigger audio sending
+        for _ in range(4):
+            mic_q.put_nowait(quiet)
+        await asyncio.sleep(0.1)
+        assert not [m for m in ws.sent if "realtimeInput" in m and "audio" in m["realtimeInput"]]
+        # Two loud chunks trigger speech and flush preroll
+        mic_q.put_nowait(loud)
+        mic_q.put_nowait(loud)
+        await asyncio.sleep(0.1)
+        runner.cancel()
+        try:
+            await runner
+        except asyncio.CancelledError:
+            pass
+
+    run(scenario())
+    audios = [m["realtimeInput"]["audio"] for m in ws.sent if "realtimeInput" in m and "audio" in m["realtimeInput"]]
+    assert len(audios) == 6  # 4 preroll quiet chunks + 2 loud speech chunks
+
+
+def test_batch_dedup_and_scroll_merging():
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.1, {"toolCall": {"functionCalls": [
+            {"id": "1", "name": "open_app", "args": {"name": "https://www.youtube.com"}},
+            {"id": "2", "name": "open_app", "args": {"name": "https://www.youtube.com"}},
+            {"id": "3", "name": "scroll", "args": {"direction": "down", "amount": 5}},
+            {"id": "4", "name": "scroll", "args": {"direction": "down", "amount": 5}},
+        ]}}),
+    ]
+    session, ws, *_ = make_session(script)
+    try:
+        run(asyncio.wait_for(session.run(), 1.0))
+    except asyncio.TimeoutError:
+        pass
+    responses = [m for m in ws.sent if "toolResponse" in m][0]["toolResponse"]["functionResponses"]
+    assert [r["id"] for r in responses] == ["1", "2", "3", "4"]
+    assert responses[0]["response"] == OK
+    assert responses[1]["response"] == {"result": "ok", "note": "deduplicated"}
+    assert responses[2]["response"] == OK
+    assert responses[3]["response"] == OK
