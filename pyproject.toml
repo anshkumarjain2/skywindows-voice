@@ -22,7 +22,7 @@ classifiers = [
 dependencies = [
   "websockets>=14,<16",
   "mss>=9",
-  "pillow>=10",
+  "pillow>=13.0.0",
   "pyautogui>=0.9.54",
   "sounddevice>=0.5",
 ]
