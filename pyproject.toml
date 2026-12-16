@@ -21,7 +21,7 @@ classifiers = [
 # Ranges are loose while the project is young; tighten to exact pins before a 1.0 release.
 dependencies = [
   "websockets>=14,<16",
-  "mss>=9",
+  "mss>=10.2.0",
   "pillow>=10",
   "pyautogui>=0.9.54",
   "sounddevice>=0.5",
