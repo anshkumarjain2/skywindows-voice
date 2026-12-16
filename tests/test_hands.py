@@ -1,0 +1,96 @@
+from deskhand.hands import OK, Hands
+from helpers import Confirm, run
+
+RECT = (0, 0, 1920, 1080)
+
+
+def dry(answer: bool = False, rect=RECT):
+    confirm = Confirm(answer)
+    return Hands(rect, True, confirm), confirm
+
+
+def test_grid_maps_to_pixels():
+    h, _ = dry()
+    assert h._px({"x": 0, "y": 0}) == (0, 0)
+    assert h._px({"x": 1000, "y": 1000}) == (1919, 1079)
+    assert h._px({"x": 500, "y": 500}) == (960, 540)
+
+
+def test_grid_clamps_out_of_range():
+    h, _ = dry()
+    assert h._px({"x": -50, "y": 5000}) == (0, 1079)
+
+
+def test_grid_respects_monitor_offset():
+    h, _ = dry(rect=(1920, 0, 1280, 720))
+    x, y = h._px({"x": 0, "y": 0})
+    assert (x, y) == (1920, 0)
+
+
+def test_basic_actions_succeed_in_dry_run():
+    h, _ = dry()
+    assert run(h.execute("click", {"x": 500, "y": 500})) == OK
+    assert run(h.execute("type_text", {"text": "héllo", "press_enter": True})) == OK
+    assert run(h.execute("hotkey", {"keys": "ctrl+s"})) == OK
+    assert run(h.execute("scroll", {"direction": "down", "amount": 3, "x": 500, "y": 500})) == OK
+    assert run(h.execute("wait", {"seconds": 0})) == OK
+
+
+def test_bad_arguments_return_errors_instead_of_raising():
+    h, _ = dry()
+    assert "error" in run(h.execute("click", {"x": 1}))  # y missing
+    assert "error" in run(h.execute("click", {"x": 1, "y": 1, "button": "foo"}))
+    assert "error" in run(h.execute("scroll", {"direction": "sideways"}))
+    assert "error" in run(h.execute("format_disk", {}))
+    assert "error" in run(h.execute("click", "not a dict"))
+
+
+def test_key_names_are_normalised():
+    assert Hands.parse_keys("Control + S") == ["ctrl", "s"]
+    assert Hands.parse_keys("Windows") == ["win"]
+    assert Hands.parse_keys("ESCAPE") == ["esc"]
+
+
+def test_talk_and_stop_keys_are_reserved():
+    h, _ = dry()
+    assert "error" in run(h.execute("hotkey", {"keys": "f9"}))
+    assert "error" in run(h.execute("hotkey", {"keys": "ctrl+f12"}))
+
+
+def test_hotkey_length_limits():
+    h, _ = dry()
+    assert "error" in run(h.execute("hotkey", {"keys": ""}))
+    assert "error" in run(h.execute("hotkey", {"keys": "a+b+c+d+e"}))
+
+
+def test_dangerous_hotkeys_ask_first():
+    for combo in ("alt+f4", "delete", "shift+delete", "win+l", "ctrl+alt+delete"):
+        h, confirm = dry(answer=False)
+        result = run(h.execute("hotkey", {"keys": combo}))
+        assert result == {"error": "the user declined"}, combo
+        assert confirm.asked == [f"press {combo}"]
+    h, _ = dry(answer=True)
+    assert run(h.execute("hotkey", {"keys": "alt+f4"})) == OK
+
+
+def test_open_app_accepts_names_and_urls_without_asking():
+    h, confirm = dry()
+    assert run(h.execute("open_app", {"name": "notepad"})) == OK
+    assert run(h.execute("open_app", {"name": "https://example.com/a?b=1"})) == OK
+    assert confirm.asked == []
+
+
+def test_open_app_asks_before_shells_and_system_tools():
+    for name in ("cmd.exe", "PowerShell", "regedit", "taskmgr"):
+        h, confirm = dry(answer=False)
+        assert run(h.execute("open_app", {"name": name})) == {"error": "the user declined"}, name
+        assert confirm.asked, name
+
+
+def test_open_app_rejects_anything_that_could_smuggle_a_command():
+    h, _ = dry()
+    for bad in (
+        "notepad & calc", "javascript:alert(1)", "file:///c:/x.exe", "..\\evil", "C:\\Windows\\x.exe",
+        "a;b", "", "http://x y", 'x"y', "-flag", "a|b", "calc\nnotepad",
+    ):
+        assert "error" in run(h.execute("open_app", {"name": bad})), repr(bad)

@@ -1,0 +1,20 @@
+import json
+
+from deskhand.hands import Hands
+from deskhand.tools import TOOL_NAMES, TOOLS
+
+
+def test_declarations_are_well_formed():
+    names = [t["name"] for t in TOOLS]
+    assert len(names) == len(set(names))
+    for t in TOOLS:
+        assert t["description"].strip()
+        schema = t["parameters"]
+        assert schema["type"] == "object"
+        assert set(schema.get("required", [])) <= set(schema["properties"]), t["name"]
+    json.dumps(TOOLS)  # must be sendable as JSON
+
+
+def test_every_declared_tool_has_an_implementation_and_vice_versa():
+    implemented = {n[len("_do_"):] for n in dir(Hands) if n.startswith("_do_")}
+    assert implemented == TOOL_NAMES
