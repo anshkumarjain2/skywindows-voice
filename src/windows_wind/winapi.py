@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from functools import lru_cache
 import json
 import os
 import subprocess
@@ -430,16 +431,12 @@ _UIA_CONTROL_TYPES = {
     50029: "DataItem",
 }
 
+_MAX_UIA_SCAN = 450
 
-def get_ui_elements(
-    screen_rect: tuple[int, int, int, int],
-    max_items: int = 60,
-    max_scan: int = 800,
-    query: str = "",
-) -> list[dict]:
-    """Return interactive UI elements in the active window on the 0-1000 grid."""
-    if sys.platform != "win32":
-        return []
+
+@lru_cache(maxsize=1)
+def _uia_ctx():
+    """Build and cache Windows UIA ctypes structures, GUIDs, and COM vtable prototypes once."""
     import uuid
     from ctypes import wintypes
 
@@ -466,6 +463,7 @@ def get_ui_elements(
         class _U(ctypes.Union):
             _fields_ = [
                 ("lVal", ctypes.c_long),
+                ("boolVal", ctypes.c_short),
                 ("bstrVal", ctypes.c_void_p),
                 ("padding", ctypes.c_ubyte * 16),
             ]
@@ -478,81 +476,211 @@ def get_ui_elements(
             ("u", _U),
         ]
 
-    def vcall(ptr: ctypes.c_void_p, idx: int, restype, *argtypes_and_args):
-        vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-        argtypes = [a for a, _ in argtypes_and_args]
-        args = [v for _, v in argtypes_and_args]
-        return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[idx])(ptr, *args)
+    PPVOID = ctypes.POINTER(ctypes.c_void_p)
+    PPPVOID = ctypes.POINTER(PPVOID)
+    P_VOID = ctypes.POINTER(ctypes.c_void_p)
+    P_INT = ctypes.POINTER(ctypes.c_int)
+    P_BOOL = ctypes.POINTER(wintypes.BOOL)
+    P_RECT = ctypes.POINTER(wintypes.RECT)
+
+    return {
+        "wintypes": wintypes,
+        "ole32": ole32,
+        "oleaut32": oleaut32,
+        "VARIANT": VARIANT,
+        "PPPVOID": PPPVOID,
+        "clsid": GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}"),
+        "iid": GUID.from_str("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}"),
+        "Release": ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p),
+        "ElFromHandle": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.HWND, P_VOID),
+        "CreateCacheReq": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_VOID),
+        "CreateTrueCond": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_VOID),
+        "CreatePropCond": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, VARIANT, P_VOID),
+        "CreateAndCond": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, P_VOID),
+        "CreateOrCondArr": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_VOID, ctypes.c_int, P_VOID),
+        "CacheAddProp": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int),
+        "CachePutMode": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int),
+        "FindAll": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, P_VOID),
+        "FindAllCache": ctypes.WINFUNCTYPE(
+            ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, P_VOID
+        ),
+        "ArrLen": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_INT),
+        "ArrGet": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, P_VOID),
+        "GetInt": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_INT),
+        "GetBstr": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_VOID),
+        "GetBool": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_BOOL),
+        "GetRect": ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, P_RECT),
+    }
+
+
+def get_ui_elements(
+    screen_rect: tuple[int, int, int, int],
+    max_items: int = 60,
+    max_scan: int = 400,
+    query: str = "",
+) -> list[dict]:
+    """Return interactive UI elements in the active window on the 0-1000 grid."""
+    if sys.platform != "win32":
+        return []
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    if not hwnd:
+        return []
+
+    ctx = _uia_ctx()
+    wintypes = ctx["wintypes"]
+    ole32 = ctx["ole32"]
+    oleaut32 = ctx["oleaut32"]
+    VARIANT = ctx["VARIANT"]
+    PPPVOID = ctx["PPPVOID"]
+    fn_release = ctx["Release"]
+    fn_get_int = ctx["GetInt"]
+    fn_get_bstr = ctx["GetBstr"]
+    fn_get_bool = ctx["GetBool"]
+    fn_get_rect = ctx["GetRect"]
+    fn_arr_get = ctx["ArrGet"]
 
     def release(ptr: ctypes.c_void_p | None) -> None:
         if ptr and getattr(ptr, "value", None):
             try:
-                vcall(ptr, 2, ctypes.c_ulong)
+                vt = ctypes.cast(ptr, PPPVOID).contents
+                fn_release(vt[2])(ptr)
             except Exception:
                 pass
+
+    item_cap = max(1, int(max_items))
+    scan_cap = min(max(1, int(max_scan)), _MAX_UIA_SCAN)
 
     coinit_hr = ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
     uia = ctypes.c_void_p()
     root_el = ctypes.c_void_p()
-    cond = ctypes.c_void_p()
-    prop_conds: list[ctypes.c_void_p] = []
+    creq = ctypes.c_void_p()
     arr = ctypes.c_void_p()
+    to_release: list[ctypes.c_void_p] = []
     results: list[dict] = []
     needle = query.strip().lower()
     try:
         hr = ole32.CoCreateInstance(
-            ctypes.byref(GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")),
+            ctypes.byref(ctx["clsid"]),
             None,
             1,
-            ctypes.byref(GUID.from_str("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")),
+            ctypes.byref(ctx["iid"]),
             ctypes.byref(uia),
         )
         if hr != 0 or not uia.value:
             return []
-        hwnd = ctypes.windll.user32.GetForegroundWindow()
-        if not hwnd:
+        uia_vt = ctypes.cast(uia, PPPVOID).contents
+        if ctx["ElFromHandle"](uia_vt[6])(uia, hwnd, ctypes.byref(root_el)) != 0 or not root_el.value:
             return []
-        if vcall(uia, 6, ctypes.HRESULT, (wintypes.HWND, hwnd), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(root_el))) != 0 or not root_el.value:
-            return []
-        # Filter in C++ for only interactive control types (avoids thousands of Pane/Text nodes).
+
+        # Filter in C++ for interactive control types, enabled, and onscreen elements.
+        fn_prop_cond = ctx["CreatePropCond"]
+        prop_conds: list[ctypes.c_void_p] = []
         for ct in _UIA_CONTROL_TYPES:
             v = VARIANT()
             v.vt = 3  # VT_I4
             v.u.lVal = ct
             pc = ctypes.c_void_p()
-            if vcall(uia, 23, ctypes.HRESULT, (ctypes.c_int, 30003), (VARIANT, v), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(pc))) == 0 and pc.value:
+            if fn_prop_cond(uia_vt[23])(uia, 30003, v, ctypes.byref(pc)) == 0 and pc.value:
                 prop_conds.append(pc)
+                to_release.append(pc)
+
+        or_cond = ctypes.c_void_p()
         if prop_conds:
             raw_arr = (ctypes.c_void_p * len(prop_conds))(*(p.value for p in prop_conds))
-            if vcall(uia, 30, ctypes.HRESULT, (ctypes.POINTER(ctypes.c_void_p), raw_arr), (ctypes.c_int, len(prop_conds)), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(cond))) != 0:
-                cond = ctypes.c_void_p()
-        if not cond.value:
-            if vcall(uia, 21, ctypes.HRESULT, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(cond))) != 0 or not cond.value:
-                return []
-        # TreeScope_Descendants = 4
-        if vcall(root_el, 6, ctypes.HRESULT, (ctypes.c_int, 4), (ctypes.c_void_p, cond), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(arr))) != 0 or not arr.value:
-            return []
+            if ctx["CreateOrCondArr"](uia_vt[30])(uia, raw_arr, len(prop_conds), ctypes.byref(or_cond)) == 0 and or_cond.value:
+                to_release.append(or_cond)
+            else:
+                or_cond = ctypes.c_void_p()
 
+        cond = or_cond
+        pre_filtered = False
+        if cond.value:
+            v_true = VARIANT()
+            v_true.vt = 11  # VT_BOOL
+            v_true.u.boolVal = -1
+            v_false = VARIANT()
+            v_false.vt = 11
+            v_false.u.boolVal = 0
+            pc_en = ctypes.c_void_p()
+            pc_off = ctypes.c_void_p()
+            and_vis = ctypes.c_void_p()
+            and_all = ctypes.c_void_p()
+            fn_and_cond = ctx["CreateAndCond"]
+            if (
+                fn_prop_cond(uia_vt[23])(uia, 30010, v_true, ctypes.byref(pc_en)) == 0 and pc_en.value
+                and fn_prop_cond(uia_vt[23])(uia, 30022, v_false, ctypes.byref(pc_off)) == 0 and pc_off.value
+            ):
+                to_release.extend((pc_en, pc_off))
+                if fn_and_cond(uia_vt[25])(uia, pc_en, pc_off, ctypes.byref(and_vis)) == 0 and and_vis.value:
+                    to_release.append(and_vis)
+                    if fn_and_cond(uia_vt[25])(uia, or_cond, and_vis, ctypes.byref(and_all)) == 0 and and_all.value:
+                        to_release.append(and_all)
+                        cond = and_all
+                        pre_filtered = True
+            else:
+                if pc_en.value:
+                    to_release.append(pc_en)
+                if pc_off.value:
+                    to_release.append(pc_off)
+
+        if not cond.value:
+            true_cond = ctypes.c_void_p()
+            if ctx["CreateTrueCond"](uia_vt[21])(uia, ctypes.byref(true_cond)) != 0 or not true_cond.value:
+                return []
+            to_release.append(true_cond)
+            cond = true_cond
+
+        # Build a UIA CacheRequest so ControlType, Name, and BoundingRectangle arrive in one pass.
+        root_vt = ctypes.cast(root_el, PPPVOID).contents
+        use_cache = False
+        if ctx["CreateCacheReq"](uia_vt[20])(uia, ctypes.byref(creq)) == 0 and creq.value:
+            creq_vt = ctypes.cast(creq, PPPVOID).contents
+            ctx["CachePutMode"](creq_vt[11])(creq, 0)  # AutomationElementMode_None
+            fn_add_prop = ctx["CacheAddProp"]
+            props = (30003, 30005, 30001) if pre_filtered else (30003, 30005, 30010, 30022, 30001)
+            for pid in props:
+                fn_add_prop(creq_vt[3])(creq, pid)
+            # TreeScope_Descendants = 4
+            if ctx["FindAllCache"](root_vt[8])(root_el, 4, cond, creq, ctypes.byref(arr)) == 0 and arr.value:
+                use_cache = True
+            else:
+                if arr.value:
+                    release(arr)
+                arr = ctypes.c_void_p()
+
+        if not use_cache:
+            if ctx["FindAll"](root_vt[6])(root_el, 4, cond, ctypes.byref(arr)) != 0 or not arr.value:
+                return []
+
+        arr_vt = ctypes.cast(arr, PPPVOID).contents
         length = ctypes.c_int(0)
-        vcall(arr, 3, ctypes.HRESULT, (ctypes.POINTER(ctypes.c_int), ctypes.byref(length)))
+        ctx["ArrLen"](arr_vt[3])(arr, ctypes.byref(length))
         left, top, sw, sh = screen_rect
         sw = max(1, sw - 1)
         sh = max(1, sh - 1)
         seen: set[tuple[str, int, int]] = set()
 
-        for i in range(min(length.value, max_scan)):
+        ctype_idx = 53 if use_cache else 21
+        name_idx = 55 if use_cache else 23
+        en_idx = 60 if use_cache else 28
+        off_idx = 70 if use_cache else 38
+        rect_idx = 75 if use_cache else 43
+        arr_get_fn = fn_arr_get(arr_vt[4])
+
+        for i in range(min(length.value, scan_cap)):
             el = ctypes.c_void_p()
-            if vcall(arr, 4, ctypes.HRESULT, (ctypes.c_int, i), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(el))) != 0 or not el.value:
+            if arr_get_fn(arr, i, ctypes.byref(el)) != 0 or not el.value:
                 continue
             try:
+                el_vt = ctypes.cast(el, PPPVOID).contents
                 ctype = ctypes.c_int(0)
-                if vcall(el, 21, ctypes.HRESULT, (ctypes.POINTER(ctypes.c_int), ctypes.byref(ctype))) != 0:
+                if fn_get_int(el_vt[ctype_idx])(el, ctypes.byref(ctype)) != 0:
                     continue
                 kind = _UIA_CONTROL_TYPES.get(ctype.value)
                 if not kind:
                     continue
                 bstr_ptr = ctypes.c_void_p()
-                if vcall(el, 23, ctypes.HRESULT, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(bstr_ptr))) != 0 or not bstr_ptr.value:
+                if fn_get_bstr(el_vt[name_idx])(el, ctypes.byref(bstr_ptr)) != 0 or not bstr_ptr.value:
                     continue
                 try:
                     name = (ctypes.wstring_at(bstr_ptr.value) or "").strip()
@@ -562,14 +690,15 @@ def get_ui_elements(
                     continue
                 if needle and needle not in name.lower():
                     continue
-                enabled = wintypes.BOOL(1)
-                if vcall(el, 28, ctypes.HRESULT, (ctypes.POINTER(wintypes.BOOL), ctypes.byref(enabled))) == 0 and not enabled.value:
-                    continue
-                offscreen = wintypes.BOOL(0)
-                if vcall(el, 38, ctypes.HRESULT, (ctypes.POINTER(wintypes.BOOL), ctypes.byref(offscreen))) == 0 and offscreen.value:
-                    continue
+                if not pre_filtered:
+                    enabled = wintypes.BOOL(1)
+                    if fn_get_bool(el_vt[en_idx])(el, ctypes.byref(enabled)) == 0 and not enabled.value:
+                        continue
+                    offscreen = wintypes.BOOL(0)
+                    if fn_get_bool(el_vt[off_idx])(el, ctypes.byref(offscreen)) == 0 and offscreen.value:
+                        continue
                 rect = wintypes.RECT()
-                if vcall(el, 43, ctypes.HRESULT, (ctypes.POINTER(wintypes.RECT), ctypes.byref(rect))) != 0:
+                if fn_get_rect(el_vt[rect_idx])(el, ctypes.byref(rect)) != 0:
                     continue
                 rw = rect.right - rect.left
                 rh = rect.bottom - rect.top
@@ -588,17 +717,21 @@ def get_ui_elements(
                     continue
                 seen.add(key)
                 results.append({"name": name[:100], "type": kind, "x": gx, "y": gy, "w": gw, "h": gh})
-                if len(results) >= max_items:
+                if len(results) >= item_cap:
                     break
             finally:
-                release(el)
+                try:
+                    el_vt = ctypes.cast(el, PPPVOID).contents
+                    fn_release(el_vt[2])(el)
+                except Exception:
+                    pass
     except Exception:
         pass
     finally:
         release(arr)
-        release(cond)
-        for pc in prop_conds:
-            release(pc)
+        release(creq)
+        for obj in reversed(to_release):
+            release(obj)
         release(root_el)
         release(uia)
         if coinit_hr in (0, 1):
