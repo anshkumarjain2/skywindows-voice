@@ -221,14 +221,15 @@ def test_cross_turn_circuit_breaker_blocks_excess_repeats():
     script = [
         (0.0, {"setupComplete": {}}),
         (0.05, {"toolCall": {"functionCalls": [{"id": "1", "name": "maximize_window", "args": {}}]}}),
-        (0.15, {"toolCall": {"functionCalls": [{"id": "2", "name": "maximize_window", "args": {}}]}}),
-        (0.25, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
-        (0.35, {"toolCall": {"functionCalls": [{"id": "4", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
-        (0.45, {"toolCall": {"functionCalls": [{"id": "5", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.25, {"toolCall": {"functionCalls": [{"id": "2", "name": "maximize_window", "args": {}}]}}),
+        (0.35, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.55, {"toolCall": {"functionCalls": [{"id": "4", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.65, {"toolCall": {"functionCalls": [{"id": "5", "name": "hotkey", "args": {"keys": "tab"}}]}}),
+        (0.85, {"toolCall": {"functionCalls": [{"id": "6", "name": "hotkey", "args": {"keys": "tab"}}]}}),
     ]
     session, ws, *_ = make_session(script)
     try:
-        run(asyncio.wait_for(session.run(), 2.5))
+        run(asyncio.wait_for(session.run(), 3.0))
     except asyncio.TimeoutError:
         pass
     resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
@@ -236,5 +237,27 @@ def test_cross_turn_circuit_breaker_blocks_excess_repeats():
     assert by_id["1"] == OK
     assert "error" in by_id["2"]  # maximize_window capped at 1 per user turn
     assert by_id["3"] == OK
-    assert by_id["4"] == OK
-    assert "error" in by_id["5"]  # hotkey capped at 2 repeats per user turn
+    assert "error" in by_id["4"]  # non-navigation hotkey capped at 1 per user turn
+    assert by_id["5"] == OK
+    assert by_id["6"] == OK  # navigation hotkey allowed up to 3 steps
+
+
+def test_near_duplicate_click_and_type_text_are_blocked():
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "1", "name": "type_text", "args": {"text": "Hello world!", "press_enter": True}}]}}),
+        (0.25, {"toolCall": {"functionCalls": [{"id": "2", "name": "type_text", "args": {"text": "hello world", "press_enter": True}}]}}),
+        (0.35, {"toolCall": {"functionCalls": [{"id": "3", "name": "click", "args": {"x": 500, "y": 500}}]}}),
+        (0.55, {"toolCall": {"functionCalls": [{"id": "4", "name": "click", "args": {"x": 504, "y": 497}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+    try:
+        run(asyncio.wait_for(session.run(), 3.0))
+    except asyncio.TimeoutError:
+        pass
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    by_id = {r["id"]: r["response"] for r in resps}
+    assert by_id["1"] == OK
+    assert "error" in by_id["2"]
+    assert by_id["3"] == OK
+    assert "error" in by_id["4"]

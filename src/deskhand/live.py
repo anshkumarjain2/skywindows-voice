@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -126,6 +127,7 @@ class Session:
         self._acting = False
         self._user_speaking = False
         self._turn_action_counts: dict[tuple[str, str], int] = {}
+        self._turn_reset_done = False
         self._said_in = ""
         self._said_out = ""
 
@@ -200,9 +202,10 @@ class Session:
             self.island.set_state(self._idle_state())
         in_txt = (sc.get("inputTranscription") or {}).get("text", "")
         if in_txt:
-            if not self._said_in:
-                self._turn_action_counts.clear()
             self._said_in += in_txt
+            if not self._turn_reset_done and len(self._said_in.strip()) >= 3:
+                self._turn_action_counts.clear()
+                self._turn_reset_done = True
             self.shared.touch()
             self.island.set_state("listening", f"You: {self._said_in.strip()}")
         out_txt = (sc.get("outputTranscription") or {}).get("text", "")
@@ -211,6 +214,7 @@ class Session:
             self.island.set_state("speaking", self._said_out.strip())
         if sc.get("turnComplete"):
             self._flush_transcripts()
+            self._turn_reset_done = False
             self.island.set_state(self._idle_state())
 
     def _flush_transcripts(self) -> None:
@@ -333,39 +337,45 @@ class Session:
             try:
                 await asyncio.wait_for(self.frame_now.wait(), timeout=1.0)
                 self.frame_now.clear()
-                forced = True
+                triggered = True
             except asyncio.TimeoutError:
-                forced = False
-            if self._acting and not forced:
+                triggered = False
+            if self._acting and not triggered:
                 continue
-            # Only stream background frames while the user is actively talking; idle frames trigger model chatter.
-            if forced or self._user_speaking:
-                await self._send_frame(force=forced)
+            # Skip duplicate unchanged frames on speech onset so voice turns stay ~1s fast.
+            if triggered or self._user_speaking:
+                await self._send_frame(force=False)
 
     # -- tool calls
+    @staticmethod
+    def _action_signature(name: str, args: dict) -> tuple[str, str] | None:
+        if name not in {
+            "open_app", "focus_window", "close_window", "maximize_window",
+            "click_element", "hotkey", "type_text", "click",
+        }:
+            return None
+        if not isinstance(args, dict):
+            return (name, "{}")
+        if name == "click":
+            bx = round(float(args.get("x", 0)) / 20.0)
+            by = round(float(args.get("y", 0)) / 20.0)
+            return (name, f"{bx}:{by}:{args.get('button', 'left')}:{args.get('clicks', 1)}")
+        if name == "type_text":
+            norm_txt = re.sub(r"[^a-z0-9]+", " ", str(args.get("text", "")).lower()).strip()
+            return (name, f"{norm_txt}:{bool(args.get('press_enter', False))}")
+        return (name, json.dumps(args, sort_keys=True))
+
     async def _tools(self) -> None:
         await self.ready.wait()
         read_only_tools = {"get_ui_elements", "list_windows"}
-        dedup_tools = {
-            "open_app", "focus_window", "close_window", "maximize_window",
-            "click_element", "hotkey", "type_text", "click",
-        }
-        turn_limits = {
-            "open_app": 1,
-            "maximize_window": 1,
-            "close_window": 1,
-            "hotkey": 2,
-            "type_text": 2,
-            "click_element": 2,
-            "click": 2,
-            "focus_window": 2,
-        }
+        nav_keys = {"tab", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
+        ui_settle_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click"}
         while True:
             calls = await self.calls_q.get()
             self._acting = True
             try:
                 responses = []
-                slow_action = False
+                needs_settle = False
                 all_read_only = bool(calls)
                 seen_batch: set[tuple[str, str]] = set()
                 idx = 0
@@ -375,8 +385,13 @@ class Session:
                     args = fc.get("args") or {}
                     if name not in read_only_tools:
                         all_read_only = False
-                    if name in {"open_app", "focus_window"}:
-                        slow_action = True
+                    if name in ui_settle_tools or (
+                        name == "type_text" and isinstance(args, dict) and args.get("press_enter")
+                    ) or (
+                        name == "hotkey" and isinstance(args, dict)
+                        and any(k in str(args.get("keys", "")).lower() for k in ("enter", "ctrl+t", "ctrl+w", "win"))
+                    ):
+                        needs_settle = True
                     if cid in self.cancelled:
                         responses.append({"id": cid, "name": name, "response": {"error": "cancelled"}})
                         idx += 1
@@ -410,14 +425,19 @@ class Session:
                             responses.append({"id": ecid, "name": name, "response": result})
                         idx = j
                         continue
-                    sig = (name, json.dumps(args, sort_keys=True)) if name in dedup_tools else None
+                    sig = self._action_signature(name, args)
                     if sig and sig in seen_batch:
                         responses.append({"id": cid, "name": name, "response": {"result": "ok", "note": "deduplicated"}})
                         idx += 1
                         continue
                     if sig:
                         count = self._turn_action_counts.get(sig, 0)
-                        limit = turn_limits.get(name, 2)
+                        is_nav = (
+                            name == "hotkey"
+                            and isinstance(args, dict)
+                            and str(args.get("keys", "")).strip().lower() in nav_keys
+                        )
+                        limit = 3 if is_nav else 1
                         if count >= limit:
                             responses.append({
                                 "id": cid,
@@ -429,13 +449,14 @@ class Session:
                             idx += 1
                             continue
                         seen_batch.add(sig)
-                        self._turn_action_counts[sig] = count + 1
                     result = await self.hands.execute(name, args)
+                    if sig and isinstance(result, dict) and "error" not in result:
+                        self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
                     responses.append({"id": cid, "name": name, "response": result})
                     idx += 1
                 self.shared.touch()
                 if not all_read_only:
-                    await asyncio.sleep(0.16 if slow_action else 0.06)
+                    await asyncio.sleep(0.22 if needs_settle else 0.06)
                     await self._send_frame(force=True)
                 self.island.set_state("thinking")
                 await self._send({"toolResponse": {"functionResponses": responses}})
