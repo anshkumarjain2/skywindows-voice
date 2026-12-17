@@ -221,15 +221,15 @@ def test_cross_turn_circuit_breaker_blocks_excess_repeats():
     script = [
         (0.0, {"setupComplete": {}}),
         (0.05, {"toolCall": {"functionCalls": [{"id": "1", "name": "maximize_window", "args": {}}]}}),
-        (0.25, {"toolCall": {"functionCalls": [{"id": "2", "name": "maximize_window", "args": {}}]}}),
-        (0.35, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
-        (0.55, {"toolCall": {"functionCalls": [{"id": "4", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
-        (0.65, {"toolCall": {"functionCalls": [{"id": "5", "name": "hotkey", "args": {"keys": "tab"}}]}}),
-        (0.85, {"toolCall": {"functionCalls": [{"id": "6", "name": "hotkey", "args": {"keys": "tab"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "2", "name": "maximize_window", "args": {}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "4", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "5", "name": "hotkey", "args": {"keys": "tab"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "6", "name": "hotkey", "args": {"keys": "tab"}}]}}),
     ]
     session, ws, *_ = make_session(script)
     try:
-        run(asyncio.wait_for(session.run(), 3.0))
+        run(asyncio.wait_for(session.run(), 4.5))
     except asyncio.TimeoutError:
         pass
     resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]

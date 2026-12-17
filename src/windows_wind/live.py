@@ -124,7 +124,7 @@ class Session:
         self.frame_now = asyncio.Event()
         self.calls_q: asyncio.Queue = asyncio.Queue()
         self.cancelled: set[str] = set()
-        self.gate = ChangeGate()
+        self.gate = ChangeGate(threshold=2.2)
         self._send_lock = asyncio.Lock()
         self._frame_lock = asyncio.Lock()
         self._last_frame = 0.0
@@ -138,7 +138,7 @@ class Session:
     async def _send(self, obj: dict) -> None:
         async with self._send_lock:
             try:
-                await asyncio.wait_for(self.ws.send(json.dumps(obj)), timeout=15.0)
+                await asyncio.wait_for(self.ws.send(json.dumps(obj)), timeout=25.0)
             except asyncio.TimeoutError as exc:
                 raise Rotate("send timed out") from exc
 
@@ -345,17 +345,10 @@ class Session:
     async def _video(self) -> None:
         await self.ready.wait()
         while True:
-            try:
-                await asyncio.wait_for(self.frame_now.wait(), timeout=1.0)
-                self.frame_now.clear()
-                triggered = True
-            except asyncio.TimeoutError:
-                triggered = False
-            if self._acting and not triggered:
-                continue
-            # Skip duplicate unchanged frames on speech onset so voice turns stay ~1s fast.
-            if triggered or self._user_speaking:
-                await self._send_frame(force=False)
+            await self.frame_now.wait()
+            self.frame_now.clear()
+            # Send at speech onset only when screen changed; keeps voice uplink uncongested.
+            await self._send_frame(force=False)
 
     # -- tool calls
     @staticmethod
