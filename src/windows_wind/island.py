@@ -176,7 +176,12 @@ class DynamicIsland:
         self._stop_flag.set()
         if self._hwnd and sys.platform == "win32":
             try:
-                ctypes.windll.user32.PostMessageW(ctypes.c_void_p(self._hwnd), 0x0010, 0, 0)
+                from ctypes import wintypes
+
+                post_msg = ctypes.windll.user32.PostMessageW
+                post_msg.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                post_msg.restype = wintypes.BOOL
+                post_msg(self._hwnd, 0x0010, 0, 0)
             except Exception:
                 pass
         if self._thread and self._thread.is_alive():
@@ -304,24 +309,69 @@ class DynamicIsland:
                 ("dwHoverTime", wintypes.DWORD),
             ]
 
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
         user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.DefWindowProcW.restype = LRESULT
+        user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+        user32.RegisterClassExW.restype = wintypes.ATOM
+        user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = wintypes.BOOL
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+        ]
         user32.CreateWindowExW.restype = wintypes.HWND
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
         user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
         user32.LoadCursorW.restype = wintypes.HICON
-        user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
         user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+        user32.SetTimer.restype = ctypes.c_size_t
         user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+        user32.KillTimer.restype = wintypes.BOOL
         user32.TrackMouseEvent.argtypes = [ctypes.POINTER(TRACKMOUSEEVENT)]
+        user32.TrackMouseEvent.restype = wintypes.BOOL
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.GetCursorPos.restype = wintypes.BOOL
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.SetCapture.argtypes = [wintypes.HWND]
+        user32.SetCapture.restype = wintypes.HWND
+        user32.ReleaseCapture.argtypes = []
+        user32.ReleaseCapture.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.GetMessageW.restype = wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.TranslateMessage.restype = wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.DispatchMessageW.restype = LRESULT
         user32.GetDC.argtypes = [wintypes.HWND]
         user32.GetDC.restype = wintypes.HDC
         user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
         gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
         gdi32.CreateCompatibleDC.restype = wintypes.HDC
         gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.DeleteDC.restype = wintypes.BOOL
         gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
         gdi32.SelectObject.restype = wintypes.HGDIOBJ
         gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteObject.restype = wintypes.BOOL
         gdi32.CreateDIBSection.argtypes = [
             wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
             ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
@@ -433,7 +483,10 @@ class DynamicIsland:
         wc.hInstance = hinst
         wc.hCursor = user32.LoadCursorW(None, ctypes.cast(32512, wintypes.LPCWSTR))
         wc.lpszClassName = cls_name
-        user32.RegisterClassExW(ctypes.byref(wc))
+        atom = user32.RegisterClassExW(ctypes.byref(wc))
+        if not atom:
+            self._ready.set()
+            return
 
         WS_POPUP = 0x80000000
         WS_EX_LAYERED = 0x00080000
@@ -447,40 +500,46 @@ class DynamicIsland:
         init_x = left + (sw - init_w) // 2
         init_y = top + 10 - self.SHADOW_PAD
 
-        hwnd = user32.CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            cls_name,
-            ISLAND_WINDOW_TITLE,
-            WS_POPUP,
-            init_x,
-            init_y,
-            init_w,
-            init_h,
-            None,
-            None,
-            hinst,
-            None,
-        )
-        if not hwnd:
-            self._ready.set()
-            return
-
-        self._hwnd = int(hwnd)
         try:
-            user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
-        except Exception:
-            pass
+            hwnd = user32.CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                cls_name,
+                ISLAND_WINDOW_TITLE,
+                WS_POPUP,
+                init_x,
+                init_y,
+                init_w,
+                init_h,
+                None,
+                None,
+                hinst,
+                None,
+            )
+            if not hwnd:
+                self._ready.set()
+                return
 
-        self._render_and_present(hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER)
-        user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
-        user32.SetTimer(hwnd, 1, 16, None)
-        self._ready.set()
+            self._hwnd = int(hwnd)
+            try:
+                user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
+            except Exception:
+                pass
 
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-        self._hwnd = 0
+            self._render_and_present(hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER)
+            user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            user32.SetTimer(hwnd, 1, 16, None)
+            self._ready.set()
+
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self._hwnd = 0
+            try:
+                user32.UnregisterClassW(cls_name, hinst)
+            except Exception:
+                pass
 
     def _handle_click(self, name: str) -> None:
         now = time.monotonic()

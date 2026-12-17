@@ -17,28 +17,119 @@ _APP_INDEX_LOCK = threading.Lock()
 _APP_INDEX: list[tuple[str, str, str]] | None = None  # (name_lower, kind: 'lnk'|'appid', target)
 
 
+@lru_cache(maxsize=1)
+def _win32_apis():
+    """Configure explicit 64-bit argtypes/restype on shared Win32 ctypes functions."""
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    kernel32 = ctypes.windll.kernel32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+    user32.SetProcessDPIAware.argtypes = []
+    user32.SetProcessDPIAware.restype = wintypes.BOOL
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.SetFocus.argtypes = [wintypes.HWND]
+    user32.SetFocus.restype = wintypes.HWND
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+    user32.SetWindowLongW.restype = wintypes.LONG
+    user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+    user32.SetWindowRgn.restype = ctypes.c_int
+    gdi32.CreateRoundRectRgn.argtypes = [
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ]
+    gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.HRESULT
+    except Exception:
+        dwmapi = None
+    try:
+        shcore = ctypes.windll.shcore
+        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        shcore.SetProcessDpiAwareness.restype = ctypes.HRESULT
+    except Exception:
+        shcore = None
+    return {
+        "wintypes": wintypes,
+        "user32": user32,
+        "gdi32": gdi32,
+        "kernel32": kernel32,
+        "dwmapi": dwmapi,
+        "shcore": shcore,
+        "WNDENUMPROC": WNDENUMPROC,
+    }
+
+
 def enable_dpi_awareness() -> None:
     """Make screen capture and mouse clicks use the same physical pixels."""
     if sys.platform != "win32":
         return
+    apis = _win32_apis()
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        apis["user32"].SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         return
     except Exception:
         pass
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        if apis["shcore"] is not None:
+            apis["shcore"].SetProcessDpiAwareness(2)
+            return
     except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
+        pass
+    try:
+        apis["user32"].SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 def key_down(vk: int) -> bool:
     if sys.platform != "win32":
         return False
-    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    return bool(_win32_apis()["user32"].GetAsyncKeyState(vk) & 0x8000)
 
 
 def send_unicode_text(text: str) -> bool:
@@ -87,7 +178,7 @@ def send_unicode_text(text: str) -> bool:
     VK_RETURN = 0x0D
     VK_TAB = 0x09
 
-    user32 = ctypes.windll.user32
+    user32 = _win32_apis()["user32"]
     size = ctypes.sizeof(INPUT)
 
     def flush(batch: list[INPUT]) -> bool:
@@ -130,7 +221,7 @@ def send_unicode_text(text: str) -> bool:
 
 
 def _window_title(hwnd: int) -> str:
-    user32 = ctypes.windll.user32
+    user32 = _win32_apis()["user32"]
     length = user32.GetWindowTextLengthW(hwnd)
     if length <= 0:
         return ""
@@ -141,7 +232,9 @@ def _window_title(hwnd: int) -> str:
 
 def _is_cloaked(hwnd: int) -> bool:
     try:
-        dwmapi = ctypes.windll.dwmapi
+        dwmapi = _win32_apis()["dwmapi"]
+        if dwmapi is None:
+            return False
         cloaked = ctypes.c_int(0)
         res = dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
         return res == 0 and cloaked.value != 0
@@ -154,7 +247,7 @@ def get_foreground_window_title() -> str:
     if sys.platform != "win32":
         return ""
     try:
-        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        hwnd = _win32_apis()["user32"].GetForegroundWindow()
         return _window_title(hwnd) if hwnd else ""
     except Exception:
         return ""
@@ -164,13 +257,11 @@ def list_open_windows(limit: int = 20) -> list[dict]:
     """Return visible top-level windows with titles and active state."""
     if sys.platform != "win32":
         return []
-    from ctypes import wintypes
-
-    user32 = ctypes.windll.user32
+    apis = _win32_apis()
+    user32 = apis["user32"]
     fg = user32.GetForegroundWindow()
     results: list[dict] = []
-
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    WNDENUMPROC = apis["WNDENUMPROC"]
 
     def callback(hwnd: int, _lparam: int) -> bool:
         if not user32.IsWindowVisible(hwnd):
@@ -198,7 +289,8 @@ def focus_window(query: str) -> str | None:
     """Bring the first open window matching query (case-insensitive) to the foreground."""
     if sys.platform != "win32" or not query.strip():
         return None
-    user32 = ctypes.windll.user32
+    apis = _win32_apis()
+    user32 = apis["user32"]
     needle = query.strip().lower()
     windows = list_open_windows(limit=40)
     # Prefer exact-ish or starts-with matches, then substring matches.
@@ -217,7 +309,7 @@ def focus_window(query: str) -> str | None:
     fg = user32.GetForegroundWindow()
     fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
     tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
-    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    cur_tid = apis["kernel32"].GetCurrentThreadId()
     attached = False
     if fg_tid and fg_tid != cur_tid:
         attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
@@ -246,7 +338,7 @@ def close_window(query: str) -> str | None:
         return None
     target = ranked[0]
     WM_CLOSE = 0x0010
-    ctypes.windll.user32.PostMessageW(ctypes.c_void_p(target["hwnd"]), WM_CLOSE, 0, 0)
+    _win32_apis()["user32"].PostMessageW(target["hwnd"], WM_CLOSE, 0, 0)
     return target["title"]
 
 
@@ -254,7 +346,7 @@ def maximize_window(query: str = "") -> str | None:
     """Maximize the matching window (or current foreground window if query is empty)."""
     if sys.platform != "win32":
         return None
-    user32 = ctypes.windll.user32
+    user32 = _win32_apis()["user32"]
     SW_MAXIMIZE = 3
     if query.strip():
         matched = focus_window(query)
@@ -267,7 +359,7 @@ def maximize_window(query: str = "") -> str | None:
         title = _window_title(hwnd) if hwnd else ""
     if not hwnd:
         return None
-    user32.ShowWindow(ctypes.c_void_p(hwnd), SW_MAXIMIZE)
+    user32.ShowWindow(hwnd, SW_MAXIMIZE)
     return title or "active window"
 
 
@@ -277,8 +369,9 @@ def configure_island_window(
     """Style the Dynamic Island window: no-activate topmost pill, excluded from screen capture."""
     if sys.platform != "win32" or not hwnd:
         return
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
+    apis = _win32_apis()
+    user32 = apis["user32"]
+    gdi32 = apis["gdi32"]
     GWL_EXSTYLE = -20
     WS_EX_TOOLWINDOW = 0x00000080
     WS_EX_TOPMOST = 0x00000008
@@ -307,11 +400,14 @@ def update_island_region(hwnd: int, width: int, height: int, radius: int) -> Non
     """Update the rounded pill region when the Dynamic Island resizes."""
     if sys.platform != "win32" or not hwnd:
         return
+    apis = _win32_apis()
+    user32 = apis["user32"]
+    gdi32 = apis["gdi32"]
     try:
-        rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
+        rgn = gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
         if rgn:
-            if not ctypes.windll.user32.SetWindowRgn(hwnd, rgn, True):
-                ctypes.windll.gdi32.DeleteObject(rgn)
+            if not user32.SetWindowRgn(hwnd, rgn, True):
+                gdi32.DeleteObject(rgn)
     except Exception:
         pass
 
@@ -440,8 +536,18 @@ def _uia_ctx():
     import uuid
     from ctypes import wintypes
 
-    ole32 = ctypes.OleDLL("ole32")
+    ole32 = ctypes.WinDLL("ole32")
     oleaut32 = ctypes.WinDLL("oleaut32")
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.HRESULT
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = ctypes.HRESULT
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
+    oleaut32.SysFreeString.restype = None
 
     class GUID(ctypes.Structure):
         _fields_ = [
@@ -522,7 +628,7 @@ def get_ui_elements(
     """Return interactive UI elements in the active window on the 0-1000 grid."""
     if sys.platform != "win32":
         return []
-    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    hwnd = _win32_apis()["user32"].GetForegroundWindow()
     if not hwnd:
         return []
 
