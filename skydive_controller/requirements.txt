@@ -1,4 +1,4 @@
-websockets>=14.0,<16.0
+websockets>=14.0,<18.0
 mss>=9.0
 pillow>=10.0
 pyautogui>=0.9.54

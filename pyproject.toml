@@ -30,7 +30,7 @@ classifiers = [
 ]
 # Injects OS mouse and keyboard input, so runtime dependencies are intentionally minimal.
 dependencies = [
-  "websockets>=14,<16",
+  "websockets>=14,<18",
   "mss>=9",
   "pillow>=10",
   "pyautogui>=0.9.54",
