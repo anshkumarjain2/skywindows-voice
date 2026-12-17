@@ -249,6 +249,27 @@ def close_window(query: str) -> str | None:
     return target["title"]
 
 
+def maximize_window(query: str = "") -> str | None:
+    """Maximize the matching window (or current foreground window if query is empty)."""
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    SW_MAXIMIZE = 3
+    if query.strip():
+        matched = focus_window(query)
+        if not matched:
+            return None
+        hwnd = user32.GetForegroundWindow()
+        title = matched
+    else:
+        hwnd = user32.GetForegroundWindow()
+        title = _window_title(hwnd) if hwnd else ""
+    if not hwnd:
+        return None
+    user32.ShowWindow(ctypes.c_void_p(hwnd), SW_MAXIMIZE)
+    return title or "active window"
+
+
 def configure_island_window(
     hwnd: int, width: int, height: int, radius: int, exclude_capture: bool = True
 ) -> None:
@@ -541,6 +562,12 @@ def get_ui_elements(
                     continue
                 if needle and needle not in name.lower():
                     continue
+                enabled = wintypes.BOOL(1)
+                if vcall(el, 28, ctypes.HRESULT, (ctypes.POINTER(wintypes.BOOL), ctypes.byref(enabled))) == 0 and not enabled.value:
+                    continue
+                offscreen = wintypes.BOOL(0)
+                if vcall(el, 38, ctypes.HRESULT, (ctypes.POINTER(wintypes.BOOL), ctypes.byref(offscreen))) == 0 and offscreen.value:
+                    continue
                 rect = wintypes.RECT()
                 if vcall(el, 43, ctypes.HRESULT, (ctypes.POINTER(wintypes.RECT), ctypes.byref(rect))) != 0:
                     continue
@@ -554,11 +581,13 @@ def get_ui_elements(
                     continue
                 gx = round(((cx - left) / sw) * 1000)
                 gy = round(((cy - top) / sh) * 1000)
+                gw = round((rw / sw) * 1000)
+                gh = round((rh / sh) * 1000)
                 key = (name[:40], gx // 5, gy // 5)
                 if key in seen:
                     continue
                 seen.add(key)
-                results.append({"name": name[:100], "type": kind, "x": gx, "y": gy})
+                results.append({"name": name[:100], "type": kind, "x": gx, "y": gy, "w": gw, "h": gh})
                 if len(results) >= max_items:
                     break
             finally:

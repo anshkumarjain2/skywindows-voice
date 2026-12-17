@@ -25,13 +25,14 @@ TOOLS = [
         "name": "click_element",
         "description": (
             "Find an interactive UI element (button, link, tab, file card, profile, menu item, input field) in the "
-            "active window by its visible name/label and click its exact center. Use index (1, 2, 3...) when "
-            "multiple items share a name (e.g. second file or second video)."
+            "active window by its visible name/label and click its exact center. Use kind='input' for text/search "
+            "boxes, kind='button' for buttons/links, and index (1, 2, 3...) when multiple items share a name."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "visible label or partial text of the element"},
+                "kind": {"type": "string", "description": "optional filter: 'input', 'button', 'link', or ''"},
                 "index": {"type": "integer", "description": "1-based match index in visual order (default 1)"},
                 "button": {"type": "string", "description": "left (default) or right"},
                 "clicks": {"type": "integer", "description": "1 (default) or 2"},
@@ -147,6 +148,17 @@ TOOLS = [
             "type": "object",
             "properties": {"title": {"type": "string", "description": "partial window title to close"}},
             "required": ["title"],
+        },
+    },
+    {
+        "name": "maximize_window",
+        "description": (
+            "Maximize the active window (or a specific window matching partial title) cleanly via Windows API. "
+            "Always use this instead of pressing win+up."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string", "description": "optional partial window title"}},
         },
     },
     {

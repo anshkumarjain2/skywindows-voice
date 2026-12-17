@@ -73,6 +73,8 @@ def _describe_calls(calls: list[dict]) -> str:
             parts.append(f"Focus {args.get('title', '')}")
         elif name == "close_window":
             parts.append(f"Close {args.get('title', '')}")
+        elif name == "maximize_window":
+            parts.append("Maximize")
         elif name == "click_element":
             parts.append(f"Click {args.get('name', '')}")
         elif name == "get_ui_elements":
@@ -123,6 +125,7 @@ class Session:
         self._last_frame = 0.0
         self._acting = False
         self._user_speaking = False
+        self._turn_action_counts: dict[tuple[str, str], int] = {}
         self._said_in = ""
         self._said_out = ""
 
@@ -197,6 +200,8 @@ class Session:
             self.island.set_state(self._idle_state())
         in_txt = (sc.get("inputTranscription") or {}).get("text", "")
         if in_txt:
+            if not self._said_in:
+                self._turn_action_counts.clear()
             self._said_in += in_txt
             self.shared.touch()
             self.island.set_state("listening", f"You: {self._said_in.strip()}")
@@ -257,6 +262,7 @@ class Session:
                 self.island.set_level(lvl)
                 if not was_talking:
                     self._user_speaking = True
+                    self._turn_action_counts.clear()
                     self.shared.touch()
                     self.frame_now.set()
                 await self._send_audio(chunk)
@@ -290,6 +296,7 @@ class Session:
                     preroll.clear()
             elif speech_hits >= 2:
                 self._user_speaking = True
+                self._turn_action_counts.clear()
                 self.shared.touch()
                 self.frame_now.set()
                 self.island.set_state("listening", level=lvl)
@@ -339,7 +346,20 @@ class Session:
     async def _tools(self) -> None:
         await self.ready.wait()
         read_only_tools = {"get_ui_elements", "list_windows"}
-        dedup_tools = {"open_app", "focus_window", "close_window", "click_element"}
+        dedup_tools = {
+            "open_app", "focus_window", "close_window", "maximize_window",
+            "click_element", "hotkey", "type_text", "click",
+        }
+        turn_limits = {
+            "open_app": 1,
+            "maximize_window": 1,
+            "close_window": 1,
+            "hotkey": 2,
+            "type_text": 2,
+            "click_element": 2,
+            "click": 2,
+            "focus_window": 2,
+        }
         while True:
             calls = await self.calls_q.get()
             self._acting = True
@@ -396,7 +416,20 @@ class Session:
                         idx += 1
                         continue
                     if sig:
+                        count = self._turn_action_counts.get(sig, 0)
+                        limit = turn_limits.get(name, 2)
+                        if count >= limit:
+                            responses.append({
+                                "id": cid,
+                                "name": name,
+                                "response": {
+                                    "error": "duplicate action blocked: already ran for this command; verify screen or try another method"
+                                },
+                            })
+                            idx += 1
+                            continue
                         seen_batch.add(sig)
+                        self._turn_action_counts[sig] = count + 1
                     result = await self.hands.execute(name, args)
                     responses.append({"id": cid, "name": name, "response": result})
                     idx += 1

@@ -14,7 +14,7 @@ class Screen:
     def __init__(self) -> None:
         import mss
 
-        with mss.mss() as sct:
+        with (mss.MSS() if hasattr(mss, "MSS") else mss.mss()) as sct:
             mon = sct.monitors[1]
         self.rect = (mon["left"], mon["top"], mon["width"], mon["height"])
         self._tls = threading.local()
@@ -24,7 +24,7 @@ class Screen:
         if sct is None:
             import mss
 
-            sct = mss.mss()
+            sct = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
             self._tls.sct = sct
         return sct
 

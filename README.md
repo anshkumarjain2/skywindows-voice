@@ -52,7 +52,7 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 ## What the model can do
 
-`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `close_window` · `list_windows` · `wait`
+`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `maximize_window` · `close_window` · `list_windows` · `wait`
 
 Coordinates use a 0 to 1000 grid over the screen, so they do not depend on your resolution or display scaling. Windows UI Automation (`click_element`, `get_ui_elements`) targets buttons, links, tabs, and fields directly by name, and `open_app` resolves installed desktop and Store apps as well as `http(s)` URLs.
 

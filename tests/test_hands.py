@@ -37,6 +37,7 @@ def test_basic_actions_succeed_in_dry_run():
     assert run(h.execute("hotkey", {"keys": "ctrl+s", "repeat": 2})) == OK
     assert run(h.execute("scroll", {"direction": "down", "amount": 3, "x": 500, "y": 500})) == OK
     assert run(h.execute("focus_window", {"title": "Notepad"})) == OK
+    assert run(h.execute("maximize_window", {})) == OK
     assert run(h.execute("close_window", {"title": "Notepad"})) == OK
     assert "windows" in run(h.execute("list_windows", {}))
     assert run(h.execute("wait", {"seconds": 0})) == OK
@@ -62,6 +63,8 @@ def test_key_names_are_normalised():
 def test_fuzzy_ui_element_matching():
     els = [
         {"name": "Settings", "type": "Button", "x": 900, "y": 50},
+        {"name": "Search", "type": "Button", "x": 850, "y": 80},
+        {"name": "Search", "type": "ComboBox", "x": 500, "y": 80},
         {"name": "Untitled", "type": "ListItem", "x": 200, "y": 300},
         {"name": "Untitled", "type": "ListItem", "x": 500, "y": 300},
         {"name": "Lec-2: Introduction to DBMS (Database Management System) With Real life examples", "type": "Hyperlink", "x": 300, "y": 400},
@@ -70,6 +73,10 @@ def test_fuzzy_ui_element_matching():
     assert matched is not None and matched["x"] == 300
     second = Hands.match_ui_element(els, "Untitled", index=2)
     assert second is not None and second["x"] == 500
+    search_box = Hands.match_ui_element(els, "Search")
+    assert search_box is not None and search_box["type"] == "ComboBox" and search_box["x"] == 500
+    search_btn = Hands.match_ui_element(els, "Search", kind="button")
+    assert search_btn is not None and search_btn["type"] == "Button" and search_btn["x"] == 850
 
 
 def test_talk_and_stop_keys_are_reserved():

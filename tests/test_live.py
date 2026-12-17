@@ -215,3 +215,26 @@ def test_batch_dedup_and_scroll_merging():
     assert responses[1]["response"] == {"result": "ok", "note": "deduplicated"}
     assert responses[2]["response"] == OK
     assert responses[3]["response"] == OK
+
+
+def test_cross_turn_circuit_breaker_blocks_excess_repeats():
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "1", "name": "maximize_window", "args": {}}]}}),
+        (0.15, {"toolCall": {"functionCalls": [{"id": "2", "name": "maximize_window", "args": {}}]}}),
+        (0.25, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.35, {"toolCall": {"functionCalls": [{"id": "4", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+        (0.45, {"toolCall": {"functionCalls": [{"id": "5", "name": "hotkey", "args": {"keys": "win+up"}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+    try:
+        run(asyncio.wait_for(session.run(), 2.5))
+    except asyncio.TimeoutError:
+        pass
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    by_id = {r["id"]: r["response"] for r in resps}
+    assert by_id["1"] == OK
+    assert "error" in by_id["2"]  # maximize_window capped at 1 per user turn
+    assert by_id["3"] == OK
+    assert by_id["4"] == OK
+    assert "error" in by_id["5"]  # hotkey capped at 2 repeats per user turn

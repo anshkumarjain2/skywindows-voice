@@ -25,6 +25,7 @@ from .winapi import (
     get_ui_elements,
     launch_app,
     list_open_windows,
+    maximize_window,
     send_unicode_text,
 )
 
@@ -101,20 +102,32 @@ class Hands:
         return {"active_window": await asyncio.to_thread(get_foreground_window_title), "elements": els}
 
     @staticmethod
-    def match_ui_element(elements: list[dict], query: str, index: int = 1) -> dict | None:
-        """Find matching UI element (1-based index in visual order) using normalized token matching."""
+    def match_ui_element(elements: list[dict], query: str, index: int = 1, kind: str = "") -> dict | None:
+        """Find matching UI element (1-based index in visual order) with optional role filtering."""
         def norm(s: str) -> str:
             return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
         qn = norm(query)
         if not qn:
             return None
+
+        role_map = {
+            "input": {"Edit", "ComboBox"},
+            "edit": {"Edit", "ComboBox"},
+            "box": {"Edit", "ComboBox"},
+            "button": {"Button", "MenuItem", "TabItem"},
+            "link": {"Hyperlink"},
+            "tab": {"TabItem"},
+        }
+        wanted_roles = role_map.get(kind.strip().lower(), set())
+        pool = [e for e in elements if not wanted_roles or e.get("type") in wanted_roles] or elements
+
         q_tokens = qn.split()
         exact: list[dict] = []
         starts: list[dict] = []
         contains: list[dict] = []
         fuzzy: list[tuple[float, dict]] = []
-        for e in elements:
+        for e in pool:
             en = norm(str(e.get("name", "")))
             if not en:
                 continue
@@ -134,6 +147,11 @@ class Hands:
         candidates = exact or starts or contains or [e for _, e in sorted(fuzzy, key=lambda x: x[0])]
         if not candidates:
             return None
+        # When targeting an input-like label without explicit kind, prefer Edit/ComboBox over Buttons.
+        if not wanted_roles and qn in {"search", "type a message", "message", "address", "url"}:
+            inputs = [c for c in candidates if c.get("type") in {"Edit", "ComboBox"}]
+            if inputs:
+                candidates = inputs
         pos = min(max(index, 1), len(candidates)) - 1
         return candidates[pos]
 
@@ -146,15 +164,20 @@ class Hands:
             return {"error": "button must be left or right"}
         clicks = min(max(int(a.get("clicks", 1)), 1), 2)
         index = min(max(int(a.get("index", 1)), 1), 20)
-        self._log(f"click element {name!r}" + (f" #{index}" if index > 1 else ""))
+        kind = str(a.get("kind", "")).strip()
+        self._log(f"click element {name!r}" + (f" ({kind})" if kind else "") + (f" #{index}" if index > 1 else ""))
         if self.dry_run:
             return OK
         rect = (self.left, self.top, self.width, self.height)
         els = await asyncio.to_thread(get_ui_elements, rect, 120, 800, "")
-        target = self.match_ui_element(els, name, index=index)
+        target = self.match_ui_element(els, name, index=index, kind=kind)
         if not target:
             return {"error": f"no UI element matching {name!r}", "available": els[:25]}
-        px, py = self._px(target)
+        click_target = dict(target)
+        # Wide list/card rows often place the clickable title text toward the left rather than dead center.
+        if target.get("type") in {"ListItem", "DataItem"} and int(target.get("w", 0)) > 350:
+            click_target["x"] = max(0, int(target["x"]) - int(target["w"]) // 4)
+        px, py = self._px(click_target)
         await asyncio.to_thread(
             self.pg.click, px, py, clicks=clicks, interval=0.03, button=button, duration=0.0
         )
@@ -322,6 +345,17 @@ class Hands:
             open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
             return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
         return {"result": "ok", "closed": closed}
+
+    async def _do_maximize_window(self, a: dict) -> dict:
+        title = str(a.get("title", "")).strip()
+        self._log(f"maximize window{f' {title!r}' if title else ''}")
+        if self.dry_run:
+            return OK
+        maximized = await asyncio.to_thread(maximize_window, title)
+        if not maximized:
+            open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
+            return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
+        return {"result": "ok", "maximized": maximized}
 
     async def _do_list_windows(self, _a: dict) -> dict:
         self._log("list windows")
