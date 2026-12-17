@@ -1,69 +1,89 @@
-# windows-wind
+# Wind (`windows-wind`)
 
-> **Wind** — an open-source, hands-free voice-and-screen AI desktop agent for Windows with a 4-tier Apple-style **Dynamic Island** HUD, powered by the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
+**Tell your Windows PC what to do. Watch it happen.**
+An open-source, hands-free voice-and-screen AI desktop agent for Windows with a 4-tier Apple-style **Dynamic Island** HUD, powered by the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
 
-Talk to your Windows PC naturally. **Wind** sees your screen, understands UI elements via Windows UI Automation, listens hands-free with echo-gating, and executes mouse, keyboard, and app actions in real time over a single persistent WebSocket connection.
+[Quick start](#quick-start) · [What it can do](#what-it-can-do) · [Dynamic Island & controls](#the-dynamic-island--controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Safety](#safety) · [Contributing](#development--contributing)
+
+**Wind** sees your screen, understands on-screen controls through Windows UI Automation, listens hands-free with echo-gating, and executes mouse, keyboard, and app actions in real time over a single persistent WebSocket connection.
 
 > **Status: alpha.** Protocol handling, safety policies, screen capture, and tool validation are covered by automated tests using fakes. Please [open an issue](CONTRIBUTING.md#reporting-bugs) with anything you find on real Windows setups.
 
-## Features
+---
 
-- **4-tier Dynamic Island HUD:** Pure-black top-center floating overlay (`WS_EX_LAYERED` + per-pixel alpha, excluded from screenshots via `WDA_EXCLUDEFROMCAPTURE`) that morphs between an idle capsule, live voice waveform + timer pill, medium action/confirmation pill with red/green action buttons, and an expanded control card.
-- **Hands-free voice with laptop echo-gating:** Speak naturally without holding keys—local speech gating with a 400 ms pre-roll buffer filters out fan noise and pauses mic streaming while Wind speaks (`--headphones` enables full-duplex barge-in).
-- **Windows UI Automation + Start Apps:** `click_element` and `get_ui_elements` locate real on-screen buttons, links, inputs, and tabs by name and role; `open_app` launches Win32 Start Menu shortcuts, Store/MSIX apps, and URLs directly.
-- **Loop & safety guards:** Built-in repeat circuit breaker stops duplicate tool loops, `SendInput` types Unicode text without touching your clipboard, and risky hotkeys/system apps require explicit confirmation via the Dynamic Island or terminal.
+## What it can do
+
+### Act in any app
+Clicks, double-clicks, drags, scrolls, types, and presses shortcuts across any Windows desktop app—including WinUI3 apps (like Windows 11 Paint), Electron/WebGL canvases (like Figma), browsers, and games—using hardware-level Win32 `SendInput` events and a `0–1000` resolution-independent coordinate grid.
+
+### Just talk
+Always-listening `AUTO` mode starts automatically with local voice activity detection (VAD), a pre-roll speech buffer, and speaker echo-gating—no wake word or key-holding required. Prefer push-to-talk? Pass `--push-to-talk` (`F9`). Using headphones? Pass `--headphones` for full-duplex barge-in.
+
+### Knows the controls
+`click_element` and `get_ui_elements` inspect live buttons, links, inputs, tabs, and menu items in the foreground window via **Windows UI Automation**, letting Wind target controls by name and visual index instead of guessing pixels.
+
+### Task planning & persistent memory
+For complex multi-step tasks, Wind uses `plan_task` and `step_done` to track a live checklist without losing its place, and `remember` to persist preferences and facts (such as Chrome profile names or project details) in `~/.windows_wind_memory.json` across sessions.
+
+### Live screen streaming
+Captures the primary monitor with `mss` as 800 px wide JPEG frames, streams updates every `0.80` s during active windows (filtered by `ChangeGate` so static screens send zero bytes), and pushes a fresh frame immediately after every tool batch.
+
+### 4-tier Dynamic Island HUD
+A pure-black, top-center floating overlay (`WS_EX_LAYERED` with per-pixel alpha, hidden from screenshots via `WDA_EXCLUDEFROMCAPTURE`) that morphs between:
+1. **Idle capsule**
+2. **Live voice waveform + timer pill**
+3. **Medium action / confirmation pill** with `Allow` / `Deny` buttons
+4. **Expanded control card** with Mode (`AUTO` / `F9` / `MUTE`), Pause/Resume, Stop, and Headphones toggles
+
+### You stay in charge
+Tap `F9` to mute/unmute, click the Dynamic Island **Stop** button, press `F12` or `Ctrl+Alt+Q`, or move the mouse into any screen corner to trigger an emergency fail-safe stop.
+
+### Reviews risky steps
+Risky hotkeys (`Alt+F4`, `Delete`, `Shift+Delete`, `Ctrl+Shift+Delete`, `Win+L`, `Win+R`, `Ctrl+Alt+Delete`) and system shells/tools (`cmd`, `powershell`, `regedit`, `taskmgr`, etc.) wait up to 30 seconds for your explicit approval (`Allow` / `Deny` on the Dynamic Island or `y/N` in the terminal).
+
+---
 
 ## Quick start
 
-Requirements: Windows 10 or 11, Python 3.11+, a microphone, and an API key from [Google AI Studio](https://aistudio.google.com/apikey).
+Requirements: **Windows 10 or 11**, **Python 3.11+**, a microphone, and an API key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```powershell
-# in PowerShell, inside the repository
+git clone https://github.com/anshkumarjain2/skywindows-voice.git
+cd skywindows-voice
+
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# Either set in PowerShell or copy .env.example to .env
+# Set your API key in PowerShell (or copy .env.example to .env)
 $env:GEMINI_API_KEY = "your-key"
+
 windows-wind --dry-run     # first run: logs actions without clicking
 windows-wind               # live desktop control (or: wind)
 ```
 
+Try saying:
+- *"Open Chrome and open my profile."*
+- *"Open Paint, draw a house with a roof, door, and windows, and color it."*
+- *"Open VS Code and create a FastAPI script."*
+- *"Play the next move on the board."*
+
+---
+
+## The Dynamic Island & controls
+
 | Control | What it does |
 | --- | --- |
 | **Speak naturally** | Hands-free (`AUTO`) mode with local speech detection and echo-gating. |
-| **Click Dynamic Island** | Expand into the full control card (mode, pause, stop, headphones toggle). |
-| **F9** (tap) or **Mode button** | Toggle mute/listen or switch between `AUTO`, `F9` (push-to-talk), and `MUTE`. |
-| **F12** or **`×`** button | Stop immediately. |
-| Mouse into a screen corner | Emergency fail-safe stop. |
+| **Click Dynamic Island** | Expand into the full control card (mode, pause, stop, headphones toggle) or drag to reposition. |
+| **F9** (tap) or **Mode button** | Toggle mute/listen or cycle between `AUTO`, `F9` (push-to-talk), and `MUTE`. |
+| **F12**, **Ctrl+Alt+Q**, or **`×`** button | Stop immediately. |
+| **Mouse into a screen corner** | Emergency fail-safe stop. |
 
-Options: `--dry-run`, `--push-to-talk` / `--ptt`, `--headphones`, `--no-ui`, `--mute`, `--model NAME`. See [Configuration](#configuration).
+Available tools:
+`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `maximize_window` · `close_window` · `list_windows` · `wait` · `stop_action` · `plan_task` · `step_done` · `remember`
 
-## How it works
-
-```
- you (mic 16 kHz) ──────┐                            ┌── speech 24 kHz ── speakers
-                        ▼                            │
- screen ── JPEG ──────► Gemini Live (one WebSocket) ─┼── tool calls ─► Hands ─► mouse / keyboard / UIA
-   ▲  (ChangeGate)                                   │                  │
-   └──────────────── fresh frame after every action ─┴──────────────────┘
-```
-
-More detail in [docs/architecture.md](docs/architecture.md).
-
-## What Wind can do
-
-`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `maximize_window` · `close_window` · `list_windows` · `wait`
-
-Coordinates use a `0–1000` normalized grid over the primary monitor, independent of resolution or display scaling.
-
-## Safety
-
-- **Dynamic Island & terminal confirmations:** Risky hotkeys (`Alt+F4`, `Delete`, `Shift+Delete`, `Ctrl+Shift+Delete`, `Win+L`, `Win+R`, `Ctrl+Alt+Delete`) and system shells/tools (`cmd`, `powershell`, `regedit`, `taskmgr`, etc.) require explicit approval within 30 seconds (`Allow` / `Deny` buttons on the Dynamic Island or `y/N` in the terminal).
-- **Reserved keys & validation:** `F9` and `F12` cannot be triggered by the model; `open_app` accepts only app names or `http(s)` URLs (no paths or shell commands).
-- **Prompt injection defense:** On-screen text is treated as untrusted data; irreversible actions require spoken confirmation.
-
-Read [docs/safety.md](docs/safety.md) before running on screens with sensitive data.
+---
 
 ## Configuration
 
@@ -71,35 +91,66 @@ Read [docs/safety.md](docs/safety.md) before running on screens with sensitive d
 | --- | --- | --- |
 | API key | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`, or `.env`) | required |
 | Model | `--model NAME` or `GEMINI_LIVE_MODEL` | `gemini-4-live` |
-| Talk mode | `--push-to-talk` for hold-F9 | hands-free (`AUTO`) |
+| Thinking level | `GEMINI_THINKING_LEVEL` (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`) | `MINIMAL` |
+| Talk mode | `--push-to-talk` / `--ptt` for hold-`F9` | hands-free (`AUTO`) |
 | Dynamic Island HUD | `--no-ui` to disable | on |
-| Full-duplex | `--headphones` for barge-in | echo-guarded |
+| Full-duplex | `--headphones` for barge-in while speaking | echo-guarded |
 | Voice replies | `--mute` to turn off speaker output | on |
 | Dry run | `--dry-run` | off |
 
 If the connection is refused, check the model name first. See [docs/troubleshooting.md](docs/troubleshooting.md).
 
-## Project layout
+---
 
+## How it works
+
+```text
+ you (mic 16 kHz) ──────┐                            ┌── speech 24 kHz ── speakers
+                        ▼                            │
+ screen ── JPEG ──────► Gemini Live (one WebSocket) ─┼── tool calls ─► Hands ─► SendInput / UIA
+   ▲  (ChangeGate)                                   │                  │
+   └──────────────── fresh frame after every action ─┴──────────────────┘
 ```
+
+More detail in [docs/architecture.md](docs/architecture.md).
+
+### Project layout
+
+```text
 src/windows_wind/
   cli.py        command line parsing and .env loading
   app.py        startup, Dynamic Island wiring, key polling, reconnect loop
   island.py     4-tier Apple-style native layered Dynamic Island HUD
   live.py       Gemini Live session: setup, VAD mic/frame streaming, circuit breaker
   hands.py      validated OS actions and UI Automation targeting
+  memory.py     persistent facts (~/.windows_wind_memory.json) and task-plan tracking
   safety.py     policy lists (blocked keys, risky apps, regex validators)
   tools.py      Gemini function declarations
   prompt.py     Wind system prompt
   screen.py     primary monitor capture, JPEG compression, ChangeGate
   audio.py      16 kHz mic input, 24 kHz speaker output, PCM RMS level
-  winapi.py     Windows UI Automation, SendInput, Start Apps launcher, window control
+  winapi.py     Windows UI Automation, SendInput mouse/keyboard, Start Apps launcher, window control
   console.py    terminal logging and Dynamic Island/console confirmation racing
 tests/          fakes for screen, mic, mouse, and WebSocket (runs on any OS)
 docs/           architecture, safety, troubleshooting
 ```
 
-## Development
+---
+
+## Safety
+
+- **Dynamic Island & terminal confirmations:** Risky hotkeys and system shells/tools require explicit approval within 30 seconds.
+- **Reserved keys & validation:** `F9`, `F12`, and `Ctrl+Alt+Q` cannot be triggered by the model; `open_app` accepts only app names or `http(s)` URLs (no paths or shell commands).
+- **Prompt injection defense:** On-screen text is treated as untrusted data; irreversible actions require spoken confirmation.
+- **Clipboard-safe typing:** `SendInput` injects Unicode text directly without overwriting your clipboard.
+
+Read [docs/safety.md](docs/safety.md) before running on screens with sensitive data, and see [SECURITY.md](SECURITY.md) to report vulnerabilities.
+
+---
+
+## Development & Contributing
+
+Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ```powershell
 pip install -e ".[dev]"
@@ -107,11 +158,13 @@ pytest
 ruff check .
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on adding tools and reviewing safety-sensitive changes.
+## Built on
+
+[websockets](https://websockets.readthedocs.io/) · [mss](https://github.com/BoboTiG/python-mss) · [Pillow](https://python-pillow.org/) · [pyautogui](https://github.com/asweigart/pyautogui) · [sounddevice](https://python-sounddevice.readthedocs.io/)
 
 ## Acknowledgments
 
-Originally seeded from the early `deskhand` prototype and inspired by [Freefall](https://github.com/walidboulanouar/freefall) (MIT) for Gemini Live wire-format conventions. `windows-wind` is a Windows-first open-source project featuring a native Dynamic Island HUD, Windows UI Automation, and hands-free echo-guarded voice control.
+Originally seeded from the early `deskhand` prototype and inspired by [Freefall](https://github.com/walidboulanouar/freefall) (MIT) for Gemini Live wire-format conventions.
 
 ## License
 
