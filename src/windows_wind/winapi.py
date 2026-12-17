@@ -35,6 +35,8 @@ def _win32_apis():
     user32.GetAsyncKeyState.restype = ctypes.c_short
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -133,10 +135,9 @@ def key_down(vk: int) -> bool:
     return bool(_win32_apis()["user32"].GetAsyncKeyState(vk) & 0x8000)
 
 
-def send_unicode_text(text: str) -> bool:
-    """Type Unicode or ASCII text near-instantly using Win32 SendInput."""
-    if sys.platform != "win32" or not text:
-        return False
+@lru_cache(maxsize=1)
+def _sendinput_types():
+    """Return Win32 SendInput ctypes structures (MOUSEINPUT, KEYBDINPUT, INPUT)."""
     from ctypes import wintypes
 
     ULONG_PTR = ctypes.c_size_t
@@ -173,6 +174,99 @@ def send_unicode_text(text: str) -> bool:
     class INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("_u", _INPUT_UNION)]
 
+    return MOUSEINPUT, KEYBDINPUT, _INPUT_UNION, INPUT
+
+
+def _mouse_helper():
+    """Return (to_abs, send_mi) helpers using Win32 SendInput across the virtual desktop."""
+    MOUSEINPUT, _, _INPUT_UNION, INPUT = _sendinput_types()
+    user32 = _win32_apis()["user32"]
+    size = ctypes.sizeof(INPUT)
+    vx = user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
+    vy = user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
+    vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
+    vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
+
+    def to_abs(x: int, y: int) -> tuple[int, int]:
+        ax = max(0, min(65535, round((x - vx) * 65535 / max(vw - 1, 1))))
+        ay = max(0, min(65535, round((y - vy) * 65535 / max(vh - 1, 1))))
+        return ax, ay
+
+    def send_mi(dx: int, dy: int, flags: int) -> bool:
+        ev = INPUT(type=0, _u=_INPUT_UNION(mi=MOUSEINPUT(dx=dx, dy=dy, dwFlags=flags)))
+        return user32.SendInput(1, ctypes.byref(ev), size) > 0
+
+    return to_abs, send_mi
+
+
+def send_mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> bool:
+    """Perform a hardware-level mouse click via Win32 SendInput so modern/WinUI3/WebGL apps register it."""
+    if sys.platform != "win32":
+        return False
+
+    to_abs, send_mi = _mouse_helper()
+    move_flags = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
+    btn_map = {
+        "left": (0x0002, 0x0004),
+        "right": (0x0008, 0x0010),
+        "middle": (0x0020, 0x0040),
+    }
+    down_flag, up_flag = btn_map.get(button, btn_map["left"])
+    ax, ay = to_abs(x, y)
+    if not send_mi(ax, ay, move_flags):
+        return False
+    time.sleep(0.015)
+    for i in range(max(1, clicks)):
+        if not send_mi(0, 0, down_flag):
+            return False
+        time.sleep(0.025)
+        if not send_mi(0, 0, up_flag):
+            return False
+        if i + 1 < clicks:
+            time.sleep(0.04)
+    return True
+
+
+def send_mouse_drag(sx: int, sy: int, tx: int, ty: int, button: str = "left") -> bool:
+    """Perform a hardware-level mouse drag via Win32 SendInput so canvas apps (Paint, Figma) register it."""
+    if sys.platform != "win32":
+        return False
+
+    to_abs, send_mi = _mouse_helper()
+    move_flags = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
+    down_flag = 0x0008 if button == "right" else 0x0002
+    up_flag = 0x0010 if button == "right" else 0x0004
+
+    sax, say_ = to_abs(sx, sy)
+    if not send_mi(sax, say_, move_flags):
+        return False
+    time.sleep(0.025)
+    if not send_mi(0, 0, down_flag):
+        return False
+    time.sleep(0.05)
+
+    steps = 20
+    for i in range(1, steps + 1):
+        t = i / steps
+        ix = round(sx + (tx - sx) * t)
+        iy = round(sy + (ty - sy) * t)
+        ax, ay = to_abs(ix, iy)
+        if not send_mi(ax, ay, move_flags):
+            send_mi(0, 0, up_flag)
+            return False
+        time.sleep(0.01)
+
+    time.sleep(0.04)
+    return send_mi(0, 0, up_flag)
+
+
+def send_unicode_text(text: str) -> bool:
+    """Type Unicode or ASCII text near-instantly using Win32 SendInput."""
+    if sys.platform != "win32" or not text:
+        return False
+
+    _, KEYBDINPUT, _INPUT_UNION, INPUT = _sendinput_types()
+
     INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
     KEYEVENTF_UNICODE = 0x0004
@@ -183,11 +277,13 @@ def send_unicode_text(text: str) -> bool:
     size = ctypes.sizeof(INPUT)
 
     def flush(batch: list[INPUT]) -> bool:
-        for start in range(0, len(batch), 128):
-            chunk = batch[start:start + 128]
+        for start in range(0, len(batch), 32):
+            chunk = batch[start:start + 32]
             arr = (INPUT * len(chunk))(*chunk)
             if user32.SendInput(len(chunk), arr, size) == 0:
                 return False
+            if start + 32 < len(batch):
+                time.sleep(0.002)
         return True
 
     events: list[INPUT] = []

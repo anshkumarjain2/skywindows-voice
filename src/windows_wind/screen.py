@@ -33,7 +33,15 @@ class Screen:
         from PIL import Image, ImageDraw
 
         left, top, width, height = self.rect
-        shot = self._sct().grab({"left": left, "top": top, "width": width, "height": height})
+        shot = None
+        for attempt in range(2):
+            try:
+                shot = self._sct().grab({"left": left, "top": top, "width": width, "height": height})
+                break
+            except Exception:
+                self._tls.sct = None
+                if attempt == 1:
+                    return None, None
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         scale = min(1.0, MAX_FRAME_WIDTH / img.width)
         if scale < 1.0:

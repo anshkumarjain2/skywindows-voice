@@ -196,5 +196,52 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "plan_task",
+        "description": (
+            "Save a multi-step checklist for a complex task (3+ steps) before starting so you never forget "
+            "what you are doing. Returns the plan and next_step."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "short summary of the overall goal"},
+                "steps": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "ordered list of concrete steps to complete",
+                },
+            },
+            "required": ["goal", "steps"],
+        },
+    },
+    {
+        "name": "step_done",
+        "description": (
+            "Mark a step from the active plan as completed and see the remaining steps."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "step_index": {"type": "integer", "description": "1-based step number completed"},
+                "note": {"type": "string", "description": "optional short note on what was done"},
+            },
+            "required": ["step_index"],
+        },
+    },
+    {
+        "name": "remember",
+        "description": (
+            "Save an important user preference or fact to persistent memory (e.g. Chrome profile name, "
+            "preferred folder, or ongoing project detail) so you remember it across turns and sessions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "fact": {"type": "string", "description": "concise fact to remember"},
+            },
+            "required": ["fact"],
+        },
+    },
 ]
 TOOL_NAMES = {t["name"] for t in TOOLS}

@@ -9,6 +9,7 @@ import sys
 import time
 
 from .console import say
+from .memory import MemoryStore
 from .safety import (
     APP_NAME_RE,
     BLOCKED_COMBOS,
@@ -27,6 +28,8 @@ from .winapi import (
     launch_app,
     list_open_windows,
     maximize_window,
+    send_mouse_click,
+    send_mouse_drag,
     send_unicode_text,
 )
 
@@ -36,11 +39,12 @@ OK = {"result": "ok"}
 class Hands:
     """Runs the model's tool calls. Everything is checked before it touches the PC."""
 
-    def __init__(self, rect, dry_run: bool, confirm, on_failsafe=None) -> None:
+    def __init__(self, rect, dry_run: bool, confirm, on_failsafe=None, memory: MemoryStore | None = None) -> None:
         self.left, self.top, self.width, self.height = rect
         self.dry_run = dry_run
         self.confirm = confirm
         self.on_failsafe = on_failsafe
+        self.memory = memory or MemoryStore()
         self.pg = None
         self._last_opened: tuple[str, float] = ("", 0.0)
         if not dry_run:
@@ -80,6 +84,11 @@ class Hands:
     def _log(self, text: str) -> None:
         say(f"  {'[dry-run] ' if self.dry_run else ''}{text}")
 
+    def _click_sync(self, px: int, py: int, button: str, clicks: int) -> None:
+        if sys.platform == "win32" and send_mouse_click(px, py, button, clicks):
+            return
+        self.pg.click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
+
     async def _do_click(self, a: dict) -> dict:
         px, py = self._px(a)
         button = str(a.get("button", "left")).lower()
@@ -88,9 +97,7 @@ class Hands:
         clicks = min(max(int(a.get("clicks", 1)), 1), 3)
         self._log(f"click {button} x{clicks} at ({px}, {py})")
         if not self.dry_run:
-            await asyncio.to_thread(
-                self.pg.click, px, py, clicks=clicks, interval=0.03, button=button, duration=0.0
-            )
+            await asyncio.to_thread(self._click_sync, px, py, button, clicks)
         return OK
 
     async def _do_get_ui_elements(self, a: dict) -> dict:
@@ -179,9 +186,7 @@ class Hands:
         if target.get("type") in {"ListItem", "DataItem"} and int(target.get("w", 0)) > 350:
             click_target["x"] = max(0, int(target["x"]) - int(target["w"]) // 4)
         px, py = self._px(click_target)
-        await asyncio.to_thread(
-            self.pg.click, px, py, clicks=clicks, interval=0.03, button=button, duration=0.0
-        )
+        await asyncio.to_thread(self._click_sync, px, py, button, clicks)
         return {"result": "ok", "clicked": target}
 
     async def _do_drag(self, a: dict) -> dict:
@@ -196,6 +201,8 @@ class Hands:
         return OK
 
     def _drag_sync(self, sx: int, sy: int, tx: int, ty: int, button: str) -> None:
+        if sys.platform == "win32" and send_mouse_drag(sx, sy, tx, ty, button):
+            return
         self.pg.moveTo(sx, sy, duration=0.0)
         self.pg.mouseDown(button=button)
         time.sleep(0.04)
@@ -378,3 +385,31 @@ class Hands:
         reason = str(a.get("reason") or "").strip()
         self._log(f"stop action{f' ({reason})' if reason else ''}")
         return {"result": "ok", "stopped": True}
+
+    async def _do_plan_task(self, a: dict) -> dict:
+        goal = str(a.get("goal", "")).strip()
+        steps = a.get("steps") or []
+        if not isinstance(steps, list):
+            return {"error": "steps must be a list of strings"}
+        res = self.memory.set_plan(goal, [str(s) for s in steps])
+        if "error" not in res:
+            self._log(f"plan: {goal} ({len(steps)} steps)")
+        return res
+
+    async def _do_step_done(self, a: dict) -> dict:
+        try:
+            idx = int(a.get("step_index", 0))
+        except (TypeError, ValueError):
+            return {"error": "step_index must be an integer"}
+        note = str(a.get("note", "")).strip()
+        res = self.memory.step_done(idx, note=note)
+        if "error" not in res:
+            self._log(f"step {idx} done" + (f": {note}" if note else ""))
+        return res
+
+    async def _do_remember(self, a: dict) -> dict:
+        fact = str(a.get("fact", "")).strip()
+        res = self.memory.remember(fact)
+        if "error" not in res:
+            self._log(f"remember: {fact}")
+        return res

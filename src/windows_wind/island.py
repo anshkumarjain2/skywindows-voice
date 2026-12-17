@@ -405,7 +405,8 @@ class DynamicIsland:
             return x, y
 
         def hit_at(x: int, y: int) -> str | None:
-            for name, (x1, y1, x2, y2) in self._hitboxes.items():
+            # Check buttons (inserted after pill_body) before falling back to pill_body.
+            for name, (x1, y1, x2, y2) in reversed(list(self._hitboxes.items())):
                 if x1 <= x <= x2 and y1 <= y <= y2:
                     return name
             return None
@@ -555,6 +556,8 @@ class DynamicIsland:
             return
         with self._lock:
             state = self._state
+            if self._card_open:
+                self._card_until = now + 12.0
         if name == "mode" and self.on_toggle_mode:
             self.on_toggle_mode()
         elif name == "pause":
@@ -739,6 +742,8 @@ class DynamicIsland:
         now = time.monotonic()
         with self._lock:
             state = self._state
+            if self._card_open:
+                self._card_until = now + 12.0
             subtitle = self._subtitle if now < self._expanded_until else ""
             mode = self._mode
             headphones = self._headphones

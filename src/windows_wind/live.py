@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import re
 import time
 from collections import deque
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .audio import pcm_level
 from .console import say
-from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, MIC_RATE, MIN_FRAME_GAP
+from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, LIVE_FRAME_GAP, MIC_RATE, MIN_FRAME_GAP
 from .island import NoopIsland
 from .prompt import SYSTEM_PROMPT
 from .safety import HOTKEY_ALIASES
@@ -46,16 +47,18 @@ class Shared:
         self.active_until = max(self.active_until, time.monotonic() + seconds)
 
 
-def build_setup(model: str, handle: str | None) -> dict:
+def build_setup(model: str, handle: str | None, memory_text: str = "") -> dict:
     gen_cfg: dict = {"responseModalities": ["AUDIO"]}
     lower_model = model.lower()
     if "gemini-4" in lower_model or "gemini-3" in lower_model:
-        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        thinking = os.getenv("GEMINI_THINKING_LEVEL", "MINIMAL").strip().upper() or "MINIMAL"
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking}
+    sys_prompt = SYSTEM_PROMPT if not memory_text else f"{SYSTEM_PROMPT}\n\n{memory_text}"
     return {
         "setup": {
             "model": model if model.startswith("models/") else f"models/{model}",
             "generationConfig": gen_cfg,
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "systemInstruction": {"parts": [{"text": sys_prompt}]},
             "tools": [{"functionDeclarations": TOOLS}],
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
@@ -100,6 +103,12 @@ def _describe_calls(calls: list[dict]) -> str:
             parts.append("Checking windows")
         elif name == "stop_action":
             parts.append("Stopping")
+        elif name == "plan_task":
+            parts.append("Planning")
+        elif name == "step_done":
+            parts.append("Step done")
+        elif name == "remember":
+            parts.append("Remembering")
         else:
             parts.append(name.replace("_", " ").title())
     return " · ".join(parts)
@@ -157,7 +166,8 @@ class Session:
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.island.set_state("connecting")
-        await self._send(build_setup(self.model, self.shared.handle))
+        mem = self.hands.memory.facts_prompt() if hasattr(self.hands, "memory") else ""
+        await self._send(build_setup(self.model, self.shared.handle, memory_text=mem))
         tasks = [asyncio.create_task(c) for c in (self._recv(), self._mic(), self._video(), self._tools())]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -240,6 +250,8 @@ class Session:
             self._said_out += out_txt
             self.island.set_state("speaking", self._said_out.strip())
         if sc.get("turnComplete"):
+            if self._said_in.strip() and not self._turn_reset_done:
+                self._turn_action_counts.clear()
             self._flush_transcripts()
             self._turn_reset_done = False
             self.island.set_state(self._idle_state())
@@ -413,6 +425,8 @@ class Session:
             if gap > 0:
                 await asyncio.sleep(gap)
             jpeg, thumb = await asyncio.to_thread(self.screen.frame, self.hands.cursor)
+            if jpeg is None or thumb is None:
+                return False
             if force or bypass_gate:
                 self.gate.last = thumb
             elif not self.gate.changed(thumb):
@@ -426,10 +440,21 @@ class Session:
     async def _video(self) -> None:
         await self.ready.wait()
         while True:
-            await self.frame_now.wait()
-            self.frame_now.clear()
-            # Send one paced frame at speech onset so Gemini always sees current focus/UI.
-            await self._send_frame(force=False, bypass_gate=True)
+            is_active = self._acting or time.monotonic() < self.shared.active_until
+            if not is_active:
+                await self.frame_now.wait()
+                self.frame_now.clear()
+                await self._send_frame(force=False, bypass_gate=True)
+                continue
+            try:
+                await asyncio.wait_for(self.frame_now.wait(), timeout=LIVE_FRAME_GAP)
+                self.frame_now.clear()
+                # Speech onset: send one paced frame so Gemini sees current focus/UI immediately.
+                await self._send_frame(force=False, bypass_gate=True)
+            except asyncio.TimeoutError:
+                # Live stream during active window (change-gated, paused while Wind is speaking).
+                if not getattr(self.speaker, "is_playing", False):
+                    await self._send_frame(force=False, bypass_gate=False)
 
     # -- tool calls
     @staticmethod
@@ -515,7 +540,7 @@ class Session:
     async def _run_tool_batch(
         self, calls: list[dict], responses: list[dict], handled_indices: set[int]
     ) -> None:
-        read_only_tools = {"get_ui_elements", "list_windows", "stop_action"}
+        read_only_tools = {"get_ui_elements", "list_windows", "stop_action", "plan_task", "step_done", "remember"}
         nav_keys = {"tab", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
         ui_settle_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click"}
         needs_settle = False
@@ -609,6 +634,13 @@ class Session:
                     idx += 1
                     continue
             result = await self._exec_tool(cid, name, args)
+            if name == "drag" and isinstance(result, dict) and "error" not in result:
+                # Canvas drags mutate state, so allow re-selecting tools/shapes for multi-step drawing.
+                for k in [
+                    k for k in self._turn_action_counts
+                    if k[0] == "click_element" or (k[0] == "hotkey" and len(k[1]) == 1)
+                ]:
+                    del self._turn_action_counts[k]
             if sig and isinstance(result, dict) and "error" not in result:
                 seen_batch.add(sig)
                 self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
