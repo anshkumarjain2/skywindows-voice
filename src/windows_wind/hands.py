@@ -47,12 +47,17 @@ class Hands:
         self.memory = memory or MemoryStore()
         self.pg = None
         self._last_opened: tuple[str, float] = ("", 0.0)
-        if not dry_run:
+        if not dry_run and sys.platform == "win32":
+            self._ensure_pg()
+
+    def _ensure_pg(self):
+        if self.pg is None and not self.dry_run:
             import pyautogui
 
             pyautogui.FAILSAFE = True  # mouse into a screen corner aborts
             pyautogui.PAUSE = 0.01
             self.pg = pyautogui
+        return self.pg
 
     def cursor(self):
         if self.pg is None:

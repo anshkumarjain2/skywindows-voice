@@ -202,6 +202,7 @@ def test_winapi_get_ui_elements_guards():
     try:
         assert winapi_mod._MAX_UIA_SCAN == 450
         # Early exit when no foreground window exists (before touching COM).
+        sys.platform = "win32"
         assert winapi_mod.get_ui_elements((0, 0, 1920, 1080)) == []
         assert api_calls == ["win32"]
         assert ctx_calls == []
