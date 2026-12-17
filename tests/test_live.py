@@ -261,3 +261,22 @@ def test_near_duplicate_click_and_type_text_are_blocked():
     assert "error" in by_id["2"]
     assert by_id["3"] == OK
     assert "error" in by_id["4"]
+
+
+def test_scroll_is_capped_at_two_turns_per_direction():
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "1", "name": "scroll", "args": {"direction": "up", "amount": 10}}]}}),
+        (0.20, {"toolCall": {"functionCalls": [{"id": "2", "name": "scroll", "args": {"direction": "up", "amount": 10}}]}}),
+        (0.35, {"toolCall": {"functionCalls": [{"id": "3", "name": "scroll", "args": {"direction": "up", "amount": 10}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+    try:
+        run(asyncio.wait_for(session.run(), 2.5))
+    except asyncio.TimeoutError:
+        pass
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    by_id = {r["id"]: r["response"] for r in resps}
+    assert by_id["1"] == OK
+    assert by_id["2"] == OK
+    assert "error" in by_id["3"]

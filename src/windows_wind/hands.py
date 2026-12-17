@@ -98,7 +98,7 @@ class Hands:
         if self.dry_run:
             return {"active_window": "", "elements": []}
         rect = (self.left, self.top, self.width, self.height)
-        els = await asyncio.to_thread(get_ui_elements, rect, 60, 800, query)
+        els = await asyncio.to_thread(get_ui_elements, rect, 60, 1500, query)
         return {"active_window": await asyncio.to_thread(get_foreground_window_title), "elements": els}
 
     @staticmethod
@@ -115,8 +115,8 @@ class Hands:
             "input": {"Edit", "ComboBox"},
             "edit": {"Edit", "ComboBox"},
             "box": {"Edit", "ComboBox"},
-            "button": {"Button", "MenuItem", "TabItem"},
-            "link": {"Hyperlink"},
+            "button": {"Button", "Hyperlink", "MenuItem", "TabItem"},
+            "link": {"Hyperlink", "Button"},
             "tab": {"TabItem"},
         }
         wanted_roles = role_map.get(kind.strip().lower(), set())
@@ -169,7 +169,7 @@ class Hands:
         if self.dry_run:
             return OK
         rect = (self.left, self.top, self.width, self.height)
-        els = await asyncio.to_thread(get_ui_elements, rect, 120, 800, "")
+        els = await asyncio.to_thread(get_ui_elements, rect, 300, 1500, "")
         target = self.match_ui_element(els, name, index=index, kind=kind)
         if not target:
             return {"error": f"no UI element matching {name!r}", "available": els[:25]}

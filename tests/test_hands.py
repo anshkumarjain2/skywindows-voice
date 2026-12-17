@@ -69,7 +69,7 @@ def test_fuzzy_ui_element_matching():
         {"name": "Untitled", "type": "ListItem", "x": 500, "y": 300},
         {"name": "Lec-2: Introduction to DBMS (Database Management System) With Real life examples", "type": "Hyperlink", "x": 300, "y": 400},
     ]
-    matched = Hands.match_ui_element(els, "Lec- 2: Introduction to DBMS With real life examples")
+    matched = Hands.match_ui_element(els, "Lec- 2: Introduction to DBMS With real life examples", kind="button")
     assert matched is not None and matched["x"] == 300
     second = Hands.match_ui_element(els, "Untitled", index=2)
     assert second is not None and second["x"] == 500

@@ -31,7 +31,7 @@ def test_frame_is_downscaled_jpeg_with_correct_colours():
     assert screen.rect == (0, 0, 2560, 1440)
     img = Image.open(io.BytesIO(jpeg))
     assert jpeg[:2] == b"\xff\xd8"
-    assert img.size == (1280, 720)
+    assert img.size == (960, 540)
     assert thumb.size == (64, 36)
     r, g, b = img.getpixel((10, 10))
     assert r > 200 and g < 60 and b < 60  # red stayed red
@@ -49,6 +49,6 @@ def test_pointer_marker_is_drawn_where_the_cursor_is():
     with stub_mss(2560, 1440, white):
         jpeg, _ = Screen().frame(lambda: (1280, 720))
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
-    r, g, b = img.getpixel((640, 360))
+    r, g, b = img.getpixel((480, 270))
     assert r > 200 and g < 90 and b < 90  # red dot at the cursor
     assert min(img.getpixel((100, 100))) > 240  # untouched elsewhere

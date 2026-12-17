@@ -45,10 +45,14 @@ class Shared:
 
 
 def build_setup(model: str, handle: str | None) -> dict:
+    gen_cfg: dict = {"responseModalities": ["AUDIO"]}
+    lower_model = model.lower()
+    if "gemini-4" in lower_model or "gemini-3" in lower_model:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
     return {
         "setup": {
             "model": model if model.startswith("models/") else f"models/{model}",
-            "generationConfig": {"responseModalities": ["AUDIO"]},
+            "generationConfig": gen_cfg,
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "tools": [{"functionDeclarations": TOOLS}],
             "inputAudioTranscription": {},
@@ -133,7 +137,10 @@ class Session:
 
     async def _send(self, obj: dict) -> None:
         async with self._send_lock:
-            await self.ws.send(json.dumps(obj))
+            try:
+                await asyncio.wait_for(self.ws.send(json.dumps(obj)), timeout=15.0)
+            except asyncio.TimeoutError as exc:
+                raise Rotate("send timed out") from exc
 
     async def run(self) -> None:
         self.island.set_state("connecting")
@@ -223,6 +230,7 @@ class Session:
         if self._said_out.strip():
             say(f"gemini: {self._said_out.strip()}")
         self._said_in = self._said_out = ""
+        self._turn_reset_done = False
 
     async def _send_audio(self, chunk: bytes) -> None:
         await self._send({"realtimeInput": {
@@ -233,7 +241,7 @@ class Session:
     async def _mic(self) -> None:
         await self.ready.wait()
         was_talking = False
-        preroll: deque[bytes] = deque(maxlen=20)  # ~400 ms pre-speech buffer
+        preroll: deque[bytes] = deque(maxlen=18)  # ~360 ms pre-speech buffer
         noise_floor = 0.007
         speech_hits = 0
         hangover_until = 0.0
@@ -255,6 +263,9 @@ class Session:
             # Prevent laptop speakers from echoing back, and don't interrupt hands-free mode mid-action with noise.
             speaker_busy = not self.shared.full_duplex and getattr(self.speaker, "is_playing", False)
             if speaker_busy or (self.shared.vad_gate and self._acting):
+                if was_talking:
+                    await self._send({"realtimeInput": {"audioStreamEnd": True}})
+                    self.island.set_level(0.0)
                 was_talking = False
                 self._user_speaking = False
                 speech_hits = 0
@@ -278,10 +289,10 @@ class Session:
             strong = max(0.024, noise_floor * 3.0)
             if lvl >= strong:
                 speech_hits = 2
-                hangover_until = now + 1.25
+                hangover_until = now + 0.65
             elif lvl >= thresh:
                 speech_hits += 1
-                hangover_until = now + 1.25
+                hangover_until = now + 0.65
             else:
                 speech_hits = 0
                 noise_floor = min(0.030, max(0.004, noise_floor * 0.96 + lvl * 0.04))
@@ -351,7 +362,7 @@ class Session:
     def _action_signature(name: str, args: dict) -> tuple[str, str] | None:
         if name not in {
             "open_app", "focus_window", "close_window", "maximize_window",
-            "click_element", "hotkey", "type_text", "click",
+            "click_element", "hotkey", "type_text", "click", "scroll",
         }:
             return None
         if not isinstance(args, dict):
@@ -360,6 +371,8 @@ class Session:
             bx = round(float(args.get("x", 0)) / 20.0)
             by = round(float(args.get("y", 0)) / 20.0)
             return (name, f"{bx}:{by}:{args.get('button', 'left')}:{args.get('clicks', 1)}")
+        if name == "scroll":
+            return (name, str(args.get("direction", "down")).lower())
         if name == "type_text":
             norm_txt = re.sub(r"[^a-z0-9]+", " ", str(args.get("text", "")).lower()).strip()
             return (name, f"{norm_txt}:{bool(args.get('press_enter', False))}")
@@ -419,7 +432,15 @@ class Session:
                                 break
                         merged_args = dict(args)
                         merged_args["amount"] = min(max(total_amt, 1), 40)
-                        result = await self.hands.execute(name, merged_args)
+                        sig = ("scroll", direction)
+                        if self._turn_action_counts.get(sig, 0) >= 2:
+                            result = {
+                                "error": "duplicate action blocked: already scrolled this direction twice; verify screen or try click_element"
+                            }
+                        else:
+                            result = await self.hands.execute(name, merged_args)
+                            if isinstance(result, dict) and "error" not in result:
+                                self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
                         responses.append({"id": cid, "name": name, "response": result})
                         for ecid in extra_ids:
                             responses.append({"id": ecid, "name": name, "response": result})
@@ -437,7 +458,7 @@ class Session:
                             and isinstance(args, dict)
                             and str(args.get("keys", "")).strip().lower() in nav_keys
                         )
-                        limit = 3 if is_nav else 1
+                        limit = 3 if is_nav else (2 if name == "scroll" else 1)
                         if count >= limit:
                             responses.append({
                                 "id": cid,

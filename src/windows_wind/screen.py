@@ -47,7 +47,7 @@ class Screen:
             d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(255, 0, 0), width=2)
             d.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=(255, 0, 0))
         buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=False)
+        img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
         return buf.getvalue(), img.convert("L").resize((64, 36), Image.NEAREST)
 
 

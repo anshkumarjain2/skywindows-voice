@@ -61,7 +61,7 @@ async def connect_loop(
         try:
             async with connect(
                 WS_URL, additional_headers={"x-goog-api-key": key}, max_size=None,
-                ping_interval=30, ping_timeout=45, open_timeout=20,
+                ping_interval=15, ping_timeout=15, open_timeout=15,
             ) as ws:
                 session = Session(
                     ws, shared, screen, hands, speaker, mic_q, args.model,
