@@ -2,20 +2,43 @@
 
 <img src="docs/wind-icon.png" width="96" height="96" alt="Wind icon" />
 
-<h1>Wind</h1>
+<h1>Wind — Hands-Free Voice & Screen AI Desktop Agent</h1>
 
-**Tell your Windows PC what to do. Watch it happen.**
-An open-source, hands-free voice-and-screen AI desktop agent with a native Dynamic Island HUD.
-Windows 10/11 · Python 3.11+ · Gemini Live
+An open-source, hands-free voice-and-screen AI desktop agent for Windows powered by **Gemini Live**, **Windows UI Automation**, hardware-level **Win32 SendInput**, and a native **4-tier Dynamic Island HUD**.
 
-[![CI](https://github.com/anshkumarjain2/skywindows-voice/actions/workflows/ci.yml/badge.svg)](https://github.com/anshkumarjain2/skywindows-voice/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org/downloads/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](CONTRIBUTING.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/anshkumarjain2/skywindows-voice/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/anshkumarjain2/skywindows-voice/actions/workflows/ci.yml)
+[![Gemini Live](https://img.shields.io/badge/Gemini_Live-Real--Time_Multimodal-EA4335?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/gemini-api/docs/live)
+[![License: MIT](https://img.shields.io/badge/License-MIT-00C853?style=for-the-badge)](LICENSE)
+[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-38BDF8?style=for-the-badge)](CONTRIBUTING.md)
+<br />
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Windows](https://img.shields.io/badge/Windows-10_%2F_11-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![Tests](https://img.shields.io/badge/Pytest-48_Passing-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](#development--contributing)
 
-[Quick start](#quick-start) · [Features](#what-it-can-do) · [Dynamic Island](#the-dynamic-island--controls) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Safety](#safety) · [Contribute](#development--contributing)
+<br />
+
+[Quick start](#quick-start) · [Tech Stack](#tech-stack--tools-used) · [Features](#what-it-can-do) · [Dynamic Island](#the-dynamic-island--controls) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Safety](#safety)
 
 </div>
+
+---
+
+## 🛠️ Tech Stack & Tools Used
+
+<div align="center">
+
+[![Tech Stack Icons](https://skillicons.dev/icons?i=python,windows,vscode,github,githubactions)](https://github.com/anshkumarjain2/skywindows-voice)
+
+</div>
+
+| Layer | Technologies |
+| --- | --- |
+| **AI & Realtime** | ![Google Gemini](https://img.shields.io/badge/Google_Gemini-Live_API-4285F4?style=flat&logo=googlegemini&logoColor=white) ![WebSockets](https://img.shields.io/badge/WebSockets-14%2B-181717?style=flat&logo=socketdotio&logoColor=white) |
+| **OS & UI Automation** | ![Windows](https://img.shields.io/badge/Windows-Win32_SendInput-0078D6?style=flat&logo=windows&logoColor=white) ![UI Automation](https://img.shields.io/badge/UI_Automation-COM_API-5C2D91?style=flat&logo=windows&logoColor=white) ![PyAutoGUI](https://img.shields.io/badge/PyAutoGUI-Fallback-4B8BBE?style=flat&logo=python&logoColor=white) |
+| **Vision & Audio** | ![mss](https://img.shields.io/badge/mss-Screen_Capture-2B5B84?style=flat&logo=python&logoColor=white) ![Pillow](https://img.shields.io/badge/Pillow-JPEG_%26_HUD-3776AB?style=flat&logo=python&logoColor=white) ![sounddevice](https://img.shields.io/badge/sounddevice-16kHz%2F24kHz_Audio-1F4E78?style=flat&logo=python&logoColor=white) |
+| **Core & Quality** | ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat&logo=python&logoColor=white) ![pytest](https://img.shields.io/badge/pytest-Test_Suite-0A9EDC?style=flat&logo=pytest&logoColor=white) ![Ruff](https://img.shields.io/badge/Ruff-Linter-D7FF64?style=flat&logo=ruff&logoColor=black) ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-CI-2088FF?style=flat&logo=githubactions&logoColor=white) |
+
+---
 
 **Wind** sees your screen, understands on-screen controls through Windows UI Automation, listens hands-free with echo-gating, and executes mouse, keyboard, and app actions in real time over a single persistent WebSocket connection.
 
@@ -169,19 +192,6 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ```
-
-## Built on
-
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Google Gemini](https://img.shields.io/badge/Gemini_Live-API-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/gemini-api/docs/live)
-[![Windows](https://img.shields.io/badge/Windows-Win32_%26_UIA-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://learn.microsoft.com/en-us/windows/win32/winauto/entry-uiauto-win32)
-[![websockets](https://img.shields.io/badge/websockets-14%2B-010101?style=for-the-badge&logo=socketdotio&logoColor=white)](https://websockets.readthedocs.io/)
-[![Pillow](https://img.shields.io/badge/Pillow-10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python-pillow.org/)
-[![mss](https://img.shields.io/badge/mss-Screen_Capture-2B5B84?style=for-the-badge&logo=python&logoColor=white)](https://github.com/BoboTiG/python-mss)
-[![PyAutoGUI](https://img.shields.io/badge/PyAutoGUI-Input-4B8BBE?style=for-the-badge&logo=python&logoColor=white)](https://github.com/asweigart/pyautogui)
-[![sounddevice](https://img.shields.io/badge/sounddevice-Audio_I%2FO-1F4E78?style=for-the-badge&logo=python&logoColor=white)](https://python-sounddevice.readthedocs.io/)
-[![pytest](https://img.shields.io/badge/pytest-Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](https://docs.pytest.org/)
-[![Ruff](https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 
 ## Acknowledgments
 
