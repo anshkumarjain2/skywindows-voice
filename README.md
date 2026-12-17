@@ -101,7 +101,7 @@ Try saying:
 - *"Open Chrome, select my profile, and navigate to GitHub."*
 - *"Open VS Code and create a FastAPI endpoint."*
 - *"Summarize the selected text and paste it into Notepad."*
-- *"Organize my open windows and switch to Excel."*
+- *"Open Excel and create a sample table of 10 expenses."*
 
 ---
 
