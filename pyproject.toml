@@ -45,10 +45,10 @@ windows-wind = "windows_wind.cli:main"
 wind = "windows_wind.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/anshkumarjain2/windows-wind"
-Repository = "https://github.com/anshkumarjain2/windows-wind"
-Issues = "https://github.com/anshkumarjain2/windows-wind/issues"
-Changelog = "https://github.com/anshkumarjain2/windows-wind/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/anshkumarjain2/skywindows-voice"
+Repository = "https://github.com/anshkumarjain2/skywindows-voice"
+Issues = "https://github.com/anshkumarjain2/skywindows-voice/issues"
+Changelog = "https://github.com/anshkumarjain2/skywindows-voice/blob/main/CHANGELOG.md"
 
 [tool.setuptools.dynamic]
 version = { attr = "windows_wind.__version__" }

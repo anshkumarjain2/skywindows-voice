@@ -23,7 +23,7 @@ An open-source, hands-free voice-and-screen AI desktop agent for Windows powered
 
 ---
 
-## 🛠️ Tech Stack & Tools Used
+## Tech Stack & Tools Used
 
 <div align="center">
 
