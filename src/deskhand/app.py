@@ -61,7 +61,7 @@ async def connect_loop(
         try:
             async with connect(
                 WS_URL, additional_headers={"x-goog-api-key": key}, max_size=None,
-                ping_interval=20, open_timeout=20,
+                ping_interval=30, ping_timeout=45, open_timeout=20,
             ) as ws:
                 session = Session(
                     ws, shared, screen, hands, speaker, mic_q, args.model,
@@ -80,7 +80,13 @@ async def connect_loop(
             island.set_state("error", "Reconnecting…")
         except ConnectionClosed as exc:
             reason = getattr(getattr(exc, "rcvd", None), "reason", "") or exc
-            if "inactivity" in str(reason).lower():
+            msg_lower = str(reason).lower()
+            if "already connected" in msg_lower:
+                # Server hasn't released the previous dropped socket yet; drop the stale handle.
+                shared.handle = None
+                say("reconnecting (refreshing session)")
+                island.set_state("ready")
+            elif "inactivity" in msg_lower:
                 say("reconnecting (idle refresh)")
                 island.set_state("ready")
             else:
@@ -92,6 +98,8 @@ async def connect_loop(
         if shared.stop.is_set():
             break
         failures = 0 if (session and session.ready.is_set()) else failures + 1
+        if failures >= 1 and shared.handle:
+            shared.handle = None
         if failures >= 3:
             say("giving up. Check your API key, the model name (--model) and your internet.")
             return 1
@@ -144,8 +152,9 @@ async def amain(args) -> int:
         island.set_state("listening", "Listening…")
 
     def stop_all() -> None:
-        say("island: stopping")
-        loop.call_soon_threadsafe(shared.stop.set)
+        if not shared.stop.is_set():
+            say("island: stopping")
+            loop.call_soon_threadsafe(shared.stop.set)
 
     island = NoopIsland() if no_ui else DynamicIsland(
         screen.rect,
