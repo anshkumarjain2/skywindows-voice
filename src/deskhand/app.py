@@ -151,6 +151,30 @@ async def amain(args) -> int:
         island.set_mode("auto")
         island.set_state("listening", "Listening…")
 
+    def toggle_pause() -> None:
+        if getattr(speaker, "is_playing", False):
+            speaker.clear()
+        if shared.mode == "paused":
+            shared.mode = "auto"
+            shared.talking = True
+            shared.vad_gate = True
+            island.set_mode("auto")
+            island.set_state("ready", "Hands-free active")
+        else:
+            shared.mode = "paused"
+            shared.talking = False
+            shared.vad_gate = False
+            island.set_mode("paused")
+            island.set_state("paused", "Mic muted")
+
+    def toggle_headphones() -> None:
+        shared.full_duplex = not shared.full_duplex
+        island.set_headphones(shared.full_duplex)
+        island.set_state(
+            "ready" if shared.mode != "paused" else "paused",
+            "Headphones mode (full-duplex)" if shared.full_duplex else "Speaker echo-guard active",
+        )
+
     def stop_all() -> None:
         if not shared.stop.is_set():
             say("island: stopping")
@@ -161,8 +185,12 @@ async def amain(args) -> int:
         on_toggle_mode=toggle_mode,
         on_interrupt=interrupt,
         on_stop=stop_all,
+        on_toggle_pause=toggle_pause,
+        on_toggle_headphones=toggle_headphones,
+        model_name=args.model,
     )
     island.set_mode(shared.mode)
+    island.set_headphones(shared.full_duplex)
     island.start()
 
     hands = Hands(screen.rect, args.dry_run, make_confirmer(island), on_failsafe=shared.stop.set)

@@ -1,4 +1,4 @@
-"""Dynamic Island-style floating black HUD for Windows (per-pixel alpha, non-activating, capture-excluded)."""
+"""Apple Dynamic Island-style 4-tier floating black HUD for Windows (per-pixel alpha, non-activating, capture-excluded)."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ from typing import Callable
 
 from .winapi import ISLAND_WINDOW_TITLE
 
-# State visual themes: (accent RGB, label)
+# State visual themes: (accent RGB, caption, pill badge label)
 STATE_META = {
-    "connecting": ((100, 116, 139), "Wind"),
-    "ready": ((34, 211, 238), "Wind"),
-    "listening": ((34, 211, 238), "Listening"),
-    "thinking": ((168, 85, 247), "Thinking"),
-    "speaking": ((56, 189, 248), "Speaking"),
-    "acting": ((245, 158, 11), "Acting"),
-    "paused": ((113, 113, 122), "Paused"),
-    "confirm": ((245, 158, 11), "Confirm"),
-    "error": ((239, 68, 68), "Reconnecting"),
+    "connecting": ((142, 142, 147), "Wind", "Connecting…"),
+    "ready": ((56, 189, 248), "Wind", "Ready"),
+    "listening": ((48, 209, 88), "Wind · Listening", "Listening…"),
+    "thinking": ((191, 90, 242), "Wind · Thinking", "Thinking…"),
+    "speaking": ((56, 189, 248), "Wind · Speaking", "Speaking"),
+    "acting": ((255, 159, 10), "Wind · Acting", "Working…"),
+    "paused": ((142, 142, 147), "Wind · Paused", "Mic Paused"),
+    "confirm": ((255, 159, 10), "Wind · Confirm", "Action Approval"),
+    "error": ((255, 69, 58), "Wind · Reconnecting", "Reconnecting…"),
 }
 
 MODE_LABELS = {
@@ -51,6 +51,9 @@ class NoopIsland:
     def set_level(self, level: float) -> None:
         pass
 
+    def set_headphones(self, enabled: bool) -> None:
+        pass
+
     async def confirm(self, what: str, timeout: float = 30.0) -> bool | None:
         return None
 
@@ -67,14 +70,24 @@ def _load_font(filename: str, size: int):
     return ImageFont.load_default()
 
 
-class DynamicIsland:
-    """Native layered Win32 Dynamic Island pill with per-pixel alpha, glow orb, and 7-bar equalizer."""
+def _fmt_mmss(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    return f"{sec // 60}:{sec % 60:02d}"
 
-    COMPACT_W = 228
-    COMPACT_H = 38
-    EXPANDED_W = 408
-    EXPANDED_H = 74
-    SHADOW_PAD = 14
+
+class DynamicIsland:
+    """iOS-inspired 4-tier morphing Dynamic Island pill with per-pixel alpha and interactive controls."""
+
+    # Tier 1: Minimal hardware-style idle pill
+    IDLE_W, IDLE_H, IDLE_R = 140, 34, 17
+    # Tier 2: Compact active waveform + timer pill (rows 2 & 5 style)
+    PILL_W, PILL_H, PILL_R = 252, 38, 19
+    # Tier 3: Medium call / action / confirmation pill (row 6 style)
+    MED_W, MED_H, MED_R = 368, 64, 32
+    # Tier 4: Expanded control card (row 7 style)
+    CARD_W, CARD_H, CARD_R = 376, 138, 34
+
+    SHADOW_PAD = 16
 
     def __init__(
         self,
@@ -82,18 +95,31 @@ class DynamicIsland:
         on_toggle_mode: Callable[[], None] | None = None,
         on_interrupt: Callable[[], None] | None = None,
         on_stop: Callable[[], None] | None = None,
+        on_toggle_pause: Callable[[], None] | None = None,
+        on_toggle_headphones: Callable[[], None] | None = None,
+        model_name: str = "gemini-4-live",
     ) -> None:
         self.screen_rect = screen_rect
         self.on_toggle_mode = on_toggle_mode
         self.on_interrupt = on_interrupt
         self.on_stop = on_stop
+        self.on_toggle_pause = on_toggle_pause
+        self.on_toggle_headphones = on_toggle_headphones
+        self.model_name = model_name
 
         self._lock = threading.Lock()
         self._state = "connecting"
         self._subtitle = ""
         self._mode = "auto"
+        self._headphones = False
         self._level = 0.0
         self._expanded_until = 0.0
+        self._card_open = False
+        self._card_until = 0.0
+        self._hovered_pill = False
+        self._speech_started_at = 0.0
+        self._session_started_at = time.monotonic()
+
         self._confirm_text = ""
         self._confirm_deadline = 0.0
         self._confirm_cb: Callable[[bool], None] | None = None
@@ -104,16 +130,19 @@ class DynamicIsland:
         self._hwnd = 0
         self._wndproc_ref = None
 
-        # Animated geometry & waveform state
-        self._cur_w = float(self.COMPACT_W)
-        self._cur_h = float(self.COMPACT_H)
-        self._bars = [0.15] * 7
-        self._user_pos: tuple[int, int] | None = None  # (center_x, top_y) of pill
+        # Spring-animated geometry & waveform bars
+        self._cur_w = float(self.IDLE_W)
+        self._cur_h = float(self.IDLE_H)
+        self._cur_r = float(self.IDLE_R)
+        self._bars = [0.18] * 9
+        self._user_pos: tuple[int, int] | None = None
         self._drag_offset: tuple[int, int] | None = None
+        self._drag_moved = False
         self._hover: str | None = None
         self._tick = 0
         self._hitboxes: dict[str, tuple[int, int, int, int]] = {}
-        self._bg_cache: dict[tuple[int, int], object] = {}
+        self._bg_cache: dict[tuple[int, int, int], object] = {}
+        self._orb_art = None
         self._fonts = None
 
     def start(self) -> None:
@@ -127,7 +156,7 @@ class DynamicIsland:
         self._stop_flag.set()
         if self._hwnd and sys.platform == "win32":
             try:
-                ctypes.windll.user32.PostMessageW(ctypes.c_void_p(self._hwnd), 0x0010, 0, 0)  # WM_CLOSE
+                ctypes.windll.user32.PostMessageW(ctypes.c_void_p(self._hwnd), 0x0010, 0, 0)
             except Exception:
                 pass
         if self._thread and self._thread.is_alive():
@@ -136,13 +165,18 @@ class DynamicIsland:
     def set_state(self, state: str, subtitle: str = "", level: float | None = None) -> None:
         now = time.monotonic()
         with self._lock:
+            prev = self._state
             self._state = state
+            if state == "listening" and prev != "listening":
+                self._speech_started_at = now
+            elif state in {"ready", "paused", "connecting"}:
+                self._speech_started_at = 0.0
             if subtitle:
-                self._subtitle = subtitle
+                self._subtitle = " ".join(subtitle.split())
                 self._expanded_until = now + 4.2
-            elif state in {"connecting", "paused"}:
-                self._subtitle = ""
-                self._expanded_until = 0.0
+            elif state in {"connecting", "paused", "ready"}:
+                if now >= self._expanded_until:
+                    self._subtitle = ""
             if level is not None:
                 self._level = max(0.0, min(1.0, float(level)))
 
@@ -150,13 +184,17 @@ class DynamicIsland:
         with self._lock:
             self._mode = mode
 
+    def set_headphones(self, enabled: bool) -> None:
+        with self._lock:
+            self._headphones = bool(enabled)
+
     def set_level(self, level: float) -> None:
         with self._lock:
             v = max(0.0, min(1.0, float(level)))
             self._level = v if v > self._level else self._level * 0.72 + v * 0.28
 
     async def confirm(self, what: str, timeout: float = 30.0) -> bool | None:
-        """Show inline Allow/Deny buttons on the Dynamic Island and wait for a click."""
+        """Show iOS call-style Allow/Deny buttons on the Dynamic Island and wait for a click."""
         if self._thread is None or not self._thread.is_alive():
             return None
         loop = asyncio.get_running_loop()
@@ -171,7 +209,7 @@ class DynamicIsland:
             self._confirm_deadline = time.monotonic() + timeout
             self._confirm_cb = resolve
             self._state = "confirm"
-            self._subtitle = f"Allow: {what}?"
+            self._subtitle = f"Allow {what}?"
             self._expanded_until = self._confirm_deadline
         try:
             return await asyncio.wait_for(fut, timeout=timeout)
@@ -182,7 +220,7 @@ class DynamicIsland:
                 self._confirm_cb = None
                 self._confirm_text = ""
                 if self._state == "confirm":
-                    self._state = "listening" if self._mode != "paused" else "paused"
+                    self._state = "ready" if self._mode != "paused" else "paused"
                     self._subtitle = ""
 
     # -- Win32 native layered window loop
@@ -235,6 +273,14 @@ class DynamicIsland:
                 ("biClrImportant", wintypes.DWORD),
             ]
 
+        class TRACKMOUSEEVENT(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("hwndTrack", wintypes.HWND),
+                ("dwHoverTime", wintypes.DWORD),
+            ]
+
         user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.DefWindowProcW.restype = LRESULT
         user32.CreateWindowExW.restype = wintypes.HWND
@@ -243,6 +289,7 @@ class DynamicIsland:
         user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
         user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
         user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+        user32.TrackMouseEvent.argtypes = [ctypes.POINTER(TRACKMOUSEEVENT)]
         user32.GetDC.argtypes = [wintypes.HWND]
         user32.GetDC.restype = wintypes.HDC
         user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -265,14 +312,15 @@ class DynamicIsland:
         user32.UpdateLayeredWindow.restype = wintypes.BOOL
 
         self._fonts = {
+            "title_lg": _load_font("seguisb.ttf", 14),
             "title": _load_font("seguisb.ttf", 13),
-            "sub": _load_font("segoeui.ttf", 12),
+            "sub": _load_font("segoeui.ttf", 11),
+            "timer": _load_font("seguisb.ttf", 12),
             "badge": _load_font("seguisb.ttf", 10),
-            "btn": _load_font("seguisb.ttf", 11),
         }
 
         hinst = kernel32.GetModuleHandleW(None)
-        cls_name = f"DeskhandIsland_{os.getpid()}_{id(self)}"
+        cls_name = f"DeskhandAppleIsland_{os.getpid()}_{id(self)}"
 
         def signed_xy(lp: int) -> tuple[int, int]:
             x = lp & 0xFFFF
@@ -290,12 +338,12 @@ class DynamicIsland:
             return None
 
         def wndproc(hwnd, msg, wp, lp):
-            if msg == 0x0021:  # WM_MOUSEACTIVATE -> never steal focus from active app
+            if msg == 0x0021:  # WM_MOUSEACTIVATE
                 return 3  # MA_NOACTIVATE
             if msg == 0x0201:  # WM_LBUTTONDOWN
                 x, y = signed_xy(lp)
                 hit = hit_at(x, y)
-                if hit:
+                if hit and hit != "pill_body":
                     self._handle_click(hit)
                     return 0
                 pt = wintypes.POINT()
@@ -303,10 +351,15 @@ class DynamicIsland:
                 rc = wintypes.RECT()
                 user32.GetWindowRect(hwnd, ctypes.byref(rc))
                 self._drag_offset = (pt.x - rc.left, pt.y - rc.top)
+                self._drag_moved = False
                 user32.SetCapture(hwnd)
                 return 0
             if msg == 0x0200:  # WM_MOUSEMOVE
                 x, y = signed_xy(lp)
+                if not self._hovered_pill:
+                    tme = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), 0x00000002, hwnd, 0)  # TME_LEAVE
+                    user32.TrackMouseEvent(ctypes.byref(tme))
+                self._hovered_pill = True
                 self._hover = hit_at(x, y)
                 if self._drag_offset is not None:
                     pt = wintypes.POINT()
@@ -314,13 +367,25 @@ class DynamicIsland:
                     win_x = pt.x - self._drag_offset[0]
                     win_y = max(-self.SHADOW_PAD, pt.y - self._drag_offset[1])
                     pill_w = int(round(self._cur_w))
-                    self._user_pos = (win_x + self.SHADOW_PAD + pill_w // 2, win_y + self.SHADOW_PAD)
+                    prev_pos = self._user_pos
+                    new_pos = (win_x + self.SHADOW_PAD + pill_w // 2, win_y + self.SHADOW_PAD)
+                    if prev_pos is None or abs(new_pos[0] - prev_pos[0]) > 3 or abs(new_pos[1] - prev_pos[1]) > 3:
+                        self._drag_moved = True
+                    self._user_pos = new_pos
                     user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), win_x, win_y, 0, 0, 0x0001 | 0x0010 | 0x0040)
+                return 0
+            if msg == 0x02A3:  # WM_MOUSELEAVE
+                self._hovered_pill = False
+                self._hover = None
                 return 0
             if msg == 0x0202:  # WM_LBUTTONUP
                 if self._drag_offset is not None:
+                    moved = self._drag_moved
                     self._drag_offset = None
+                    self._drag_moved = False
                     user32.ReleaseCapture()
+                    if not moved:
+                        self._handle_click("pill_body")
                 return 0
             if msg == 0x0113:  # WM_TIMER
                 if self._stop_flag.is_set():
@@ -329,10 +394,10 @@ class DynamicIsland:
                 self._tick += 1
                 self._render_and_present(hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER)
                 return 0
-            if msg == 0x0010:  # WM_CLOSE
+            if msg == 0x0010:
                 user32.DestroyWindow(hwnd)
                 return 0
-            if msg == 0x0002:  # WM_DESTROY
+            if msg == 0x0002:
                 user32.KillTimer(hwnd, 1)
                 user32.PostQuitMessage(0)
                 return 0
@@ -343,7 +408,7 @@ class DynamicIsland:
         wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
         wc.lpfnWndProc = self._wndproc_ref
         wc.hInstance = hinst
-        wc.hCursor = user32.LoadCursorW(None, ctypes.cast(32512, wintypes.LPCWSTR))  # IDC_ARROW
+        wc.hCursor = user32.LoadCursorW(None, ctypes.cast(32512, wintypes.LPCWSTR))
         wc.lpszClassName = cls_name
         user32.RegisterClassExW(ctypes.byref(wc))
 
@@ -353,8 +418,8 @@ class DynamicIsland:
         WS_EX_TOOLWINDOW = 0x00000080
         WS_EX_NOACTIVATE = 0x08000000
 
-        init_w = self.COMPACT_W + self.SHADOW_PAD * 2
-        init_h = self.COMPACT_H + self.SHADOW_PAD * 2
+        init_w = self.IDLE_W + self.SHADOW_PAD * 2
+        init_h = self.IDLE_H + self.SHADOW_PAD * 2
         left, top, sw, _sh = self.screen_rect
         init_x = left + (sw - init_w) // 2
         init_y = top + 10 - self.SHADOW_PAD
@@ -379,14 +444,13 @@ class DynamicIsland:
 
         self._hwnd = int(hwnd)
         try:
-            # Exclude from mss / DXGI screen captures so the assistant never sees or clicks its own HUD.
             user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
         except Exception:
             pass
 
         self._render_and_present(hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER)
         user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
-        user32.SetTimer(hwnd, 1, 25, None)  # ~40 fps smooth spring animation
+        user32.SetTimer(hwnd, 1, 25, None)
         self._ready.set()
 
         msg = wintypes.MSG()
@@ -396,8 +460,26 @@ class DynamicIsland:
         self._hwnd = 0
 
     def _handle_click(self, name: str) -> None:
+        now = time.monotonic()
+        if name == "pill_body":
+            with self._lock:
+                self._card_open = not self._card_open
+                self._card_until = now + 12.0 if self._card_open else 0.0
+            return
+        if name == "collapse":
+            with self._lock:
+                self._card_open = False
+                self._card_until = 0.0
+            return
         if name == "mode" and self.on_toggle_mode:
             self.on_toggle_mode()
+        elif name == "pause":
+            if self.on_toggle_pause:
+                self.on_toggle_pause()
+            elif self.on_toggle_mode:
+                self.on_toggle_mode()
+        elif name == "headphones" and self.on_toggle_headphones:
+            self.on_toggle_headphones()
         elif name == "stop" and self.on_stop:
             self.on_stop()
         elif name == "orb" and self.on_interrupt:
@@ -408,10 +490,10 @@ class DynamicIsland:
             if cb:
                 cb(name == "allow")
 
-    def _pill_backdrop(self, win_w: int, win_h: int, pill_w: int, pill_h: int):
+    def _pill_backdrop(self, win_w: int, win_h: int, pill_w: int, pill_h: int, radius: int, rim_rgb=(255, 255, 255)):
         from PIL import Image, ImageDraw, ImageFilter
 
-        key = (pill_w, pill_h)
+        key = (pill_w, pill_h, radius)
         cached = self._bg_cache.get(key)
         if cached is not None:
             return cached.copy()
@@ -421,41 +503,98 @@ class DynamicIsland:
         sw, sh = win_w * scale, win_h * scale
         spad = pad * scale
         pw, ph = pill_w * scale, pill_h * scale
-        radius = ph // 2 if pill_h <= 46 else 24 * scale
+        sr = min(radius * scale, ph // 2)
 
-        # Soft outer drop shadow
+        # Ambient hardware drop shadow
         shadow = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         sd = ImageDraw.Draw(shadow)
         sd.rounded_rectangle(
             (spad, spad + 3 * scale, spad + pw, spad + ph + 3 * scale),
-            radius=radius,
-            fill=(0, 0, 0, 120),
+            radius=sr,
+            fill=(0, 0, 0, 145),
         )
         shadow = shadow.filter(ImageFilter.GaussianBlur(radius=6 * scale))
 
-        # Obsidian black Dynamic Island capsule + subtle glass rim
+        # Pure obsidian black Dynamic Island capsule + subtle rim
         body = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         bd = ImageDraw.Draw(body)
         bd.rounded_rectangle(
             (spad, spad, spad + pw, spad + ph),
-            radius=radius,
-            fill=(6, 6, 9, 246),
-            outline=(255, 255, 255, 32),
+            radius=sr,
+            fill=(2, 2, 4, 252),
+            outline=(*rim_rgb, 34),
             width=scale,
         )
-        # Inner subtle top highlight
         bd.rounded_rectangle(
             (spad + scale, spad + scale, spad + pw - scale, spad + ph - scale),
-            radius=max(1, radius - scale),
-            outline=(255, 255, 255, 10),
+            radius=max(1, sr - scale),
+            outline=(255, 255, 255, 12),
             width=1,
         )
 
         composed = Image.alpha_composite(shadow, body).resize((win_w, win_h), Image.Resampling.LANCZOS)
-        if len(self._bg_cache) > 40:
+        if len(self._bg_cache) > 60:
             self._bg_cache.clear()
         self._bg_cache[key] = composed
         return composed.copy()
+
+    def _wind_artwork(self, size: int = 44):
+        """Cached glowing rounded-square artwork tile for the expanded Row-7 card."""
+        from PIL import Image, ImageDraw, ImageFilter
+
+        if self._orb_art is not None and self._orb_art.size == (size, size):
+            return self._orb_art
+
+        s2 = size * 2
+        tile = Image.new("RGBA", (s2, s2), (10, 14, 28, 255))
+        d = ImageDraw.Draw(tile, "RGBA")
+        # Layered sky-cyan + indigo + violet glow
+        d.ellipse((-10, -10, s2 + 10, s2 + 10), fill=(30, 58, 138, 140))
+        d.ellipse((12, 8, s2 - 6, s2 - 8), fill=(56, 189, 248, 165))
+        d.ellipse((24, 20, s2 + 12, s2 + 8), fill=(168, 85, 247, 150))
+        tile = tile.filter(ImageFilter.GaussianBlur(radius=10))
+        d2 = ImageDraw.Draw(tile, "RGBA")
+        d2.ellipse((s2 // 2 - 14, s2 // 2 - 14, s2 // 2 + 14, s2 // 2 + 14), fill=(224, 242, 254, 235))
+
+        mask = Image.new("L", (s2, s2), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, s2, s2), radius=22, fill=255)
+        out = Image.new("RGBA", (s2, s2), (0, 0, 0, 0))
+        out.paste(tile, (0, 0), mask)
+        self._orb_art = out.resize((size, size), Image.Resampling.LANCZOS)
+        return self._orb_art
+
+    def _draw_orb(self, draw, cx: int, cy: int, accent: tuple[int, int, int], level: float, active: bool, r_core: float = 5.0) -> None:
+        t = self._tick * 0.16
+        pulse = 0.5 + 0.5 * math.sin(t * 2.0) if active else 0.0
+        aura = r_core + 4.5 + 2.0 * pulse + level * 3.0
+        draw.ellipse((cx - aura, cy - aura, cx + aura, cy + aura), fill=(*accent, 38 if active else 18))
+        mid = r_core + 2.0 + level * 1.4
+        draw.ellipse((cx - mid, cy - mid, cx + mid, cy + mid), fill=(*accent, 95 if active else 50))
+        core = r_core + level * 1.0
+        draw.ellipse((cx - core, cy - core, cx + core, cy + core), fill=(*accent, 255))
+        draw.ellipse((cx - r_core * 0.4, cy - r_core * 0.55, cx, cy - r_core * 0.15), fill=(255, 255, 255, 200))
+
+    def _draw_wave(self, draw, x0: int, cy: int, count: int, spacing: int, accent: tuple[int, int, int], state: str, level: float, max_h: float = 9.0) -> None:
+        t = self._tick * 0.17
+        for i in range(count):
+            pos = i / max(1, count - 1)
+            env = 0.45 + 0.55 * math.sin(pos * math.pi)
+            if state == "paused":
+                target = 1.6
+            elif state == "speaking":
+                target = (2.4 + (max_h - 2.4) * (0.45 + 0.55 * math.sin(t * 2.7 + i * 0.9))) * env
+            elif state == "listening":
+                base = 2.0 + level * (max_h + 1.0)
+                target = min(max_h, base * env * (0.68 + 0.32 * math.sin(t * 2.1 + i * 1.15)))
+            elif state in {"thinking", "acting", "confirm"}:
+                target = (2.2 + (max_h * 0.6) * (0.5 + 0.5 * math.sin(t * 3.0 - i * 0.65))) * env
+            else:
+                target = 1.8 + 1.2 * env * (0.5 + 0.5 * math.sin(t + i * 0.8))
+            self._bars[i] = self._bars[i] * 0.52 + target * 0.48
+            amp = max(1.5, self._bars[i])
+            bx = x0 + i * spacing
+            color = (*accent, 240) if state != "paused" else (113, 113, 122, 160)
+            draw.rounded_rectangle((bx - 1, cy - amp, bx + 1, cy + amp), radius=1, fill=color)
 
     def _render_and_present(self, hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER) -> None:
         from PIL import Image, ImageDraw
@@ -463,148 +602,195 @@ class DynamicIsland:
         now = time.monotonic()
         with self._lock:
             state = self._state
-            subtitle = self._subtitle
+            subtitle = self._subtitle if now < self._expanded_until else ""
             mode = self._mode
+            headphones = self._headphones
             level = self._level
-            expanded = bool(subtitle and now < self._expanded_until) or state == "confirm"
+            hovered = self._hovered_pill
+            card_open = self._card_open and (self._card_until == 0 or now < self._card_until or hovered)
+            if self._card_open and not card_open:
+                self._card_open = False
+            speech_dt = (now - self._speech_started_at) if self._speech_started_at else 0.0
+            session_dt = now - self._session_started_at
             confirm_left = max(0.0, self._confirm_deadline - now) if state == "confirm" else 0.0
 
-        target_w = float(self.EXPANDED_W if expanded else self.COMPACT_W)
-        target_h = float(self.EXPANDED_H if expanded else self.COMPACT_H)
-        self._cur_w += (target_w - self._cur_w) * 0.34
-        self._cur_h += (target_h - self._cur_h) * 0.34
-        if abs(target_w - self._cur_w) < 0.7:
-            self._cur_w = target_w
-        if abs(target_h - self._cur_h) < 0.7:
-            self._cur_h = target_h
+        # Choose 4-tier Apple Dynamic Island geometry
+        if card_open and state != "confirm":
+            tier = "card"
+            tw, th, tr = float(self.CARD_W), float(self.CARD_H), float(self.CARD_R)
+        elif state == "confirm" or (subtitle and state in {"speaking", "acting", "error", "listening"}) or (hovered and state != "ready"):
+            tier = "medium"
+            tw, th, tr = float(self.MED_W), float(self.MED_H), float(self.MED_R)
+        elif state in {"listening", "thinking", "speaking", "acting", "paused"} or hovered:
+            tier = "pill"
+            tw, th, tr = float(self.PILL_W), float(self.PILL_H), float(self.PILL_R)
+        else:
+            tier = "idle"
+            tw, th, tr = float(self.IDLE_W), float(self.IDLE_H), float(self.IDLE_R)
+
+        # Spring interpolation
+        self._cur_w += (tw - self._cur_w) * 0.34
+        self._cur_h += (th - self._cur_h) * 0.34
+        self._cur_r += (tr - self._cur_r) * 0.34
+        if abs(tw - self._cur_w) < 0.7:
+            self._cur_w = tw
+        if abs(th - self._cur_h) < 0.7:
+            self._cur_h = th
+        if abs(tr - self._cur_r) < 0.7:
+            self._cur_r = tr
 
         pw = int(round(self._cur_w))
         ph = int(round(self._cur_h))
+        pr = int(round(self._cur_r))
         pad = self.SHADOW_PAD
         win_w = pw + pad * 2
         win_h = ph + pad * 2
 
-        img = self._pill_backdrop(win_w, win_h, pw, ph)
+        img = self._pill_backdrop(win_w, win_h, pw, ph, pr)
         draw = ImageDraw.Draw(img, "RGBA")
         self._hitboxes.clear()
+        self._hitboxes["pill_body"] = (pad, pad, pad + pw, pad + ph)
 
-        accent, label = STATE_META.get(state, ((34, 211, 238), state.title()))
-        t = self._tick * 0.16
-        top_cy = pad + (20 if expanded else ph // 2)
+        accent, caption, default_sub = STATE_META.get(state, ((56, 189, 248), "Wind", state.title()))
+        active = state != "paused"
 
-        # Glowing Sky Orb on left
-        orb_cx = pad + 20
-        pulse = 0.5 + 0.5 * math.sin(t * (2.2 if state in {"listening", "speaking"} else 1.2))
-        aura_r = 9.0 + (2.5 * pulse if state != "paused" else 0.0) + level * 3.5
-        draw.ellipse(
-            (orb_cx - aura_r, top_cy - aura_r, orb_cx + aura_r, top_cy + aura_r),
-            fill=(*accent, 38 if state != "paused" else 18),
-        )
-        mid_r = 6.5 + level * 1.8
-        draw.ellipse(
-            (orb_cx - mid_r, top_cy - mid_r, orb_cx + mid_r, top_cy + mid_r),
-            fill=(*accent, 95 if state != "paused" else 55),
-        )
-        core_r = 4.5 + level * 1.2
-        draw.ellipse(
-            (orb_cx - core_r, top_cy - core_r, orb_cx + core_r, top_cy + core_r),
-            fill=(*accent, 255),
-        )
-        # Tiny specular glint on the orb
-        draw.ellipse((orb_cx - 2, top_cy - 3, orb_cx, top_cy - 1), fill=(255, 255, 255, 190))
-        self._hitboxes["orb"] = (pad + 4, pad + 2, pad + 38, pad + 36)
+        if tier == "card" and ph >= 115:
+            # Tier 4: Expanded Now-Playing / Wind Control Card (Row 7 style)
+            art = self._wind_artwork(44)
+            img.paste(art, (pad + 18, pad + 18), art)
+            self._hitboxes["orb"] = (pad + 16, pad + 16, pad + 64, pad + 64)
 
-        # Crisp status label
-        draw.text((pad + 37, top_cy - 8), label, font=self._fonts["title"], fill=(244, 244, 248, 255))
+            draw.text((pad + 74, pad + 21), "Wind", font=self._fonts["title_lg"], fill=(255, 255, 255, 255))
+            sub_info = subtitle[:34] if subtitle else f"{self.model_name} · {MODE_LABELS.get(mode, 'AUTO')}"
+            draw.text((pad + 74, pad + 41), sub_info, font=self._fonts["sub"], fill=(142, 142, 147, 255))
 
-        # 7-bar smooth Apple-style audio equalizer
-        envelopes = (0.42, 0.68, 0.90, 1.0, 0.90, 0.68, 0.42)
-        wave_x0 = pad + 110
-        for i, env in enumerate(envelopes):
+            self._draw_wave(draw, pad + pw - 56, pad + 38, 6, 6, (168, 85, 247), state, level, max_h=10.0)
+
+            # Progress / activity track row
+            bar_x1, bar_x2 = pad + 56, pad + pw - 56
+            bar_y = pad + 79
+            draw.text((pad + 18, bar_y - 6), _fmt_mmss(session_dt), font=self._fonts["badge"], fill=(142, 142, 147, 255))
+            draw.rounded_rectangle((bar_x1, bar_y - 2, bar_x2, bar_y + 2), radius=2, fill=(58, 58, 60, 255))
+            fill_ratio = max(0.12, min(1.0, 0.25 + level * 0.75 if active else 0.12))
+            fill_w = int((bar_x2 - bar_x1) * fill_ratio)
+            draw.rounded_rectangle((bar_x1, bar_y - 2, bar_x1 + fill_w, bar_y + 2), radius=2, fill=(255, 255, 255, 235))
+            draw.text((bar_x2 + 10, bar_y - 6), MODE_LABELS.get(mode, "AUTO"), font=self._fonts["badge"], fill=(*accent, 255))
+
+            # Transport control row
+            btn_cy = pad + 111
+            cx = pad + pw // 2
+
+            # Left: Mode cycle button
+            mx = cx - 64
+            m_col = (255, 255, 255, 240) if self._hover == "mode" else (200, 200, 208, 220)
+            draw.rounded_rectangle((mx - 18, btn_cy - 10, mx + 18, btn_cy + 10), radius=10, fill=(255, 255, 255, 22 if self._hover == "mode" else 12))
+            draw.text((mx - 13, btn_cy - 6), MODE_LABELS.get(mode, "AUTO"), font=self._fonts["badge"], fill=m_col)
+            self._hitboxes["mode"] = (mx - 20, btn_cy - 14, mx + 20, btn_cy + 14)
+
+            # Center: Large Pause / Resume toggle
+            px = cx
+            p_bg = (255, 255, 255, 42 if self._hover == "pause" else 24)
+            draw.ellipse((px - 17, btn_cy - 17, px + 17, btn_cy + 17), fill=p_bg)
             if state == "paused":
-                target_amp = 1.8
-            elif state == "speaking":
-                target_amp = (2.5 + 7.5 * (0.45 + 0.55 * math.sin(t * 2.8 + i * 0.95))) * env
-            elif state == "listening":
-                base = 2.0 + level * 9.5
-                target_amp = min(9.5, base * env * (0.72 + 0.28 * math.sin(t * 2.1 + i * 1.1)))
-            elif state in {"thinking", "acting"}:
-                target_amp = (2.2 + 5.0 * (0.5 + 0.5 * math.sin(t * 3.2 - i * 0.7))) * env
+                draw.polygon([(px - 4, btn_cy - 7), (px - 4, btn_cy + 7), (px + 7, btn_cy)], fill=(255, 255, 255, 250))
             else:
-                target_amp = 1.8 + 1.2 * env * (0.5 + 0.5 * math.sin(t + i))
-            self._bars[i] = self._bars[i] * 0.55 + target_amp * 0.45
-            amp = max(1.6, self._bars[i])
-            bx = wave_x0 + i * 5
-            bar_color = (*accent, 240) if state != "paused" else (113, 113, 122, 160)
-            draw.rounded_rectangle((bx - 1, top_cy - amp, bx + 1, top_cy + amp), radius=1, fill=bar_color)
+                draw.rounded_rectangle((px - 6, btn_cy - 7, px - 2, btn_cy + 7), radius=1, fill=(255, 255, 255, 250))
+                draw.rounded_rectangle((px + 2, btn_cy - 7, px + 6, btn_cy + 7), radius=1, fill=(255, 255, 255, 250))
+            self._hitboxes["pause"] = (px - 18, btn_cy - 18, px + 18, btn_cy + 18)
 
-        # Right micro-controls: [MODE] and [x]
-        stop_x2 = pad + pw - 10
-        stop_x1 = stop_x2 - 20
-        stop_bg = (239, 68, 68, 70) if self._hover == "stop" else (255, 255, 255, 16)
-        stop_fg = (254, 202, 202, 255) if self._hover == "stop" else (180, 180, 192, 220)
-        draw.ellipse((stop_x1, top_cy - 10, stop_x2, top_cy + 10), fill=stop_bg)
-        cx, cy = (stop_x1 + stop_x2) // 2, top_cy
-        draw.line((cx - 3, cy - 3, cx + 3, cy + 3), fill=stop_fg, width=1)
-        draw.line((cx - 3, cy + 3, cx + 3, cy - 3), fill=stop_fg, width=1)
-        self._hitboxes["stop"] = (stop_x1 - 2, top_cy - 12, stop_x2 + 2, top_cy + 12)
+            # Right: Stop button (red X circle)
+            sx = cx + 64
+            s_bg = (255, 69, 58, 220 if self._hover == "stop" else 160)
+            draw.ellipse((sx - 13, btn_cy - 13, sx + 13, btn_cy + 13), fill=s_bg)
+            draw.line((sx - 4, btn_cy - 4, sx + 4, btn_cy + 4), fill=(255, 255, 255, 255), width=2)
+            draw.line((sx - 4, btn_cy + 4, sx + 4, btn_cy - 4), fill=(255, 255, 255, 255), width=2)
+            self._hitboxes["stop"] = (sx - 16, btn_cy - 16, sx + 16, btn_cy + 16)
 
-        mode_label = MODE_LABELS.get(mode, mode.upper())
-        mode_x2 = stop_x1 - 6
-        mode_x1 = mode_x2 - 42
-        hover_mode = self._hover == "mode"
-        if mode == "auto":
-            mode_bg = (34, 211, 238, 45 if hover_mode else 28)
-            mode_fg = (103, 232, 249, 255)
-        elif mode == "ptt":
-            mode_bg = (245, 158, 11, 45 if hover_mode else 28)
-            mode_fg = (252, 211, 77, 255)
-        else:
-            mode_bg = (239, 68, 68, 45 if hover_mode else 28)
-            mode_fg = (252, 165, 165, 255)
-        draw.rounded_rectangle((mode_x1, top_cy - 10, mode_x2, top_cy + 10), radius=10, fill=mode_bg)
-        bbox = draw.textbbox((0, 0), mode_label, font=self._fonts["badge"])
-        tw = bbox[2] - bbox[0]
-        draw.text((mode_x1 + (42 - tw) // 2, top_cy - 6), mode_label, font=self._fonts["badge"], fill=mode_fg)
-        self._hitboxes["mode"] = (mode_x1 - 2, top_cy - 12, mode_x2 + 2, top_cy + 12)
+            # Far right: Headphones / Full-duplex toggle
+            hx = pad + pw - 30
+            h_col = (56, 189, 248, 255) if headphones else (142, 142, 147, 220)
+            draw.arc((hx - 6, btn_cy - 6, hx + 6, btn_cy + 4), 180, 360, fill=h_col, width=2)
+            draw.rounded_rectangle((hx - 7, btn_cy, hx - 4, btn_cy + 6), radius=1, fill=h_col)
+            draw.rounded_rectangle((hx + 4, btn_cy, hx + 7, btn_cy + 6), radius=1, fill=h_col)
+            self._hitboxes["headphones"] = (hx - 14, btn_cy - 14, hx + 14, btn_cy + 14)
 
-        # Expanded drawer content
-        if expanded and ph >= 56:
-            draw.line((pad + 16, pad + 38, pad + pw - 16, pad + 38), fill=(255, 255, 255, 16), width=1)
+        elif tier == "medium" and ph >= 52:
+            # Tier 3: Medium Call / Action / Confirmation Pill (Row 6 Tania Castillo style)
+            cy = pad + ph // 2
+            orb_cx = pad + 32
+            self._draw_orb(draw, orb_cx, cy, accent, level, active, r_core=10.0)
+            self._hitboxes["orb"] = (pad + 10, pad + 8, pad + 54, pad + ph - 8)
+
+            draw.text((pad + 62, pad + 13), caption, font=self._fonts["sub"], fill=(142, 142, 147, 255))
+            main_txt = subtitle or default_sub
             if state == "confirm":
-                msg = subtitle[:30] + ("…" if len(subtitle) > 30 else "")
-                draw.text(
-                    (pad + 16, pad + 47),
-                    f"{msg} ({int(confirm_left)}s)",
-                    font=self._fonts["sub"],
-                    fill=(253, 230, 138, 255),
-                )
-                deny_x2 = pad + pw - 14
-                deny_x1 = deny_x2 - 52
-                allow_x2 = deny_x1 - 6
-                allow_x1 = allow_x2 - 54
-                draw.rounded_rectangle(
-                    (allow_x1, pad + 44, allow_x2, pad + 66),
-                    radius=11,
-                    fill=(34, 197, 94, 70 if self._hover == "allow" else 48),
-                    outline=(34, 197, 94, 180),
-                )
-                draw.text((allow_x1 + 12, pad + 48), "Allow", font=self._fonts["btn"], fill=(220, 252, 231, 255))
-                draw.rounded_rectangle(
-                    (deny_x1, pad + 44, deny_x2, pad + 66),
-                    radius=11,
-                    fill=(239, 68, 68, 70 if self._hover == "deny" else 48),
-                    outline=(239, 68, 68, 180),
-                )
-                draw.text((deny_x1 + 13, pad + 48), "Deny", font=self._fonts["btn"], fill=(254, 226, 226, 255))
-                self._hitboxes["allow"] = (allow_x1, pad + 42, allow_x2, pad + 68)
-                self._hitboxes["deny"] = (deny_x1, pad + 42, deny_x2, pad + 68)
-            elif subtitle:
-                clean = " ".join(subtitle.split())
-                if len(clean) > 52:
-                    clean = "…" + clean[-51:]
-                sub_color = (148, 163, 184, 255) if clean.startswith("You:") else (226, 232, 240, 255)
-                draw.text((pad + 16, pad + 47), clean, font=self._fonts["sub"], fill=sub_color)
+                main_txt = f"{main_txt} ({int(confirm_left)}s)"
+            if len(main_txt) > 26:
+                main_txt = main_txt[:25] + "…"
+            draw.text((pad + 62, pad + 30), main_txt, font=self._fonts["title_lg"], fill=(255, 255, 255, 255))
+
+            # Right two iOS glossy circular action buttons
+            r_x2 = pad + pw - 28
+            l_x1 = r_x2 - 46
+            if state == "confirm":
+                # Red Decline (X) + Green Accept (Check)
+                draw.ellipse((l_x1 - 18, cy - 18, l_x1 + 18, cy + 18), fill=(255, 59, 48, 255 if self._hover == "deny" else 230))
+                draw.line((l_x1 - 5, cy - 5, l_x1 + 5, cy + 5), fill=(255, 255, 255, 255), width=2)
+                draw.line((l_x1 - 5, cy + 5, l_x1 + 5, cy - 5), fill=(255, 255, 255, 255), width=2)
+                self._hitboxes["deny"] = (l_x1 - 19, cy - 19, l_x1 + 19, cy + 19)
+
+                draw.ellipse((r_x2 - 18, cy - 18, r_x2 + 18, cy + 18), fill=(52, 199, 89, 255 if self._hover == "allow" else 230))
+                draw.line((r_x2 - 6, cy + 1, r_x2 - 1, cy + 6, r_x2 + 7, cy - 5), fill=(255, 255, 255, 255), width=2)
+                self._hitboxes["allow"] = (r_x2 - 19, cy - 19, r_x2 + 19, cy + 19)
+            else:
+                # Translucent Mode/Pause circle + Red Stop circle
+                draw.ellipse((l_x1 - 16, cy - 16, l_x1 + 16, cy + 16), fill=(255, 255, 255, 42 if self._hover == "pause" else 24))
+                if state == "paused":
+                    draw.polygon([(l_x1 - 3, cy - 6), (l_x1 - 3, cy + 6), (l_x1 + 6, cy)], fill=(255, 255, 255, 250))
+                else:
+                    draw.rounded_rectangle((l_x1 - 5, cy - 6, l_x1 - 2, cy + 6), radius=1, fill=(255, 255, 255, 250))
+                    draw.rounded_rectangle((l_x1 + 2, cy - 6, l_x1 + 5, cy + 6), radius=1, fill=(255, 255, 255, 250))
+                self._hitboxes["pause"] = (l_x1 - 18, cy - 18, l_x1 + 18, cy + 18)
+
+                draw.ellipse((r_x2 - 16, cy - 16, r_x2 + 16, cy + 16), fill=(255, 59, 48, 255 if self._hover == "stop" else 210))
+                draw.line((r_x2 - 4, cy - 4, r_x2 + 4, cy + 4), fill=(255, 255, 255, 255), width=2)
+                draw.line((r_x2 - 4, cy + 4, r_x2 + 4, cy - 4), fill=(255, 255, 255, 255), width=2)
+                self._hitboxes["stop"] = (r_x2 - 18, cy - 18, r_x2 + 18, cy + 18)
+
+        elif tier == "pill" and pw >= 210:
+            # Tier 2: Compact active waveform + timer pill (Rows 2 & 5 style)
+            cy = pad + ph // 2
+            if state == "listening":
+                # Row 5 Voice Memo look: animated waveform left + live timer right
+                self._draw_wave(draw, pad + 20, cy, 9, 5, (255, 69, 58), state, level, max_h=9.0)
+                draw.text((pad + pw - 52, cy - 8), _fmt_mmss(speech_dt), font=self._fonts["timer"], fill=(255, 69, 58, 255))
+            else:
+                # Row 2 look: small glowing orb + status/timer + right colored waveform
+                self._draw_orb(draw, pad + 20, cy, accent, level, active, r_core=4.5)
+                self._hitboxes["orb"] = (pad + 6, pad + 4, pad + 36, pad + ph - 4)
+                short_lbl = "Paused" if state == "paused" else ("Working" if state == "acting" else ("Thinking" if state == "thinking" else "Wind"))
+                draw.text((pad + 36, cy - 8), short_lbl, font=self._fonts["title"], fill=(244, 244, 248, 255))
+                if hovered:
+                    mx = pad + pw - 62
+                    draw.rounded_rectangle((mx - 16, cy - 9, mx + 16, cy + 9), radius=9, fill=(255, 255, 255, 26))
+                    draw.text((mx - 12, cy - 6), MODE_LABELS.get(mode, "AUTO"), font=self._fonts["badge"], fill=(*accent, 255))
+                    self._hitboxes["mode"] = (mx - 18, cy - 12, mx + 18, cy + 12)
+                    sx = pad + pw - 22
+                    draw.ellipse((sx - 10, cy - 10, sx + 10, cy + 10), fill=(255, 69, 58, 190))
+                    draw.line((sx - 3, cy - 3, sx + 3, cy + 3), fill=(255, 255, 255, 255), width=1)
+                    draw.line((sx - 3, cy + 3, sx + 3, cy - 3), fill=(255, 255, 255, 255), width=1)
+                    self._hitboxes["stop"] = (sx - 12, cy - 12, sx + 12, cy + 12)
+                else:
+                    self._draw_wave(draw, pad + pw - 52, cy, 7, 5, accent, state, level, max_h=8.0)
+
+        else:
+            # Tier 1: Minimal pure-black Dynamic Island capsule (top of reference image)
+            cy = pad + ph // 2
+            self._draw_orb(draw, pad + 20, cy, accent, level, active, r_core=4.2)
+            draw.text((pad + 36, cy - 8), "Wind", font=self._fonts["title"], fill=(235, 235, 242, 245))
+            # Subtle micro-dot / lock / ring indicator on far right
+            rx = pad + pw - 18
+            draw.ellipse((rx - 5, cy - 5, rx + 5, cy + 5), outline=(*accent, 140), width=1)
 
         # Convert RGBA -> premultiplied BGRA for Windows UpdateLayeredWindow
         pre = img.convert("RGBa")
@@ -625,10 +811,10 @@ class DynamicIsland:
         bmi = BITMAPINFOHEADER()
         bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
         bmi.biWidth = win_w
-        bmi.biHeight = -win_h  # top-down DIB
+        bmi.biHeight = -win_h
         bmi.biPlanes = 1
         bmi.biBitCount = 32
-        bmi.biCompression = 0  # BI_RGB
+        bmi.biCompression = 0
         bits_ptr = ctypes.c_void_p()
         hbmp = gdi32.CreateDIBSection(hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits_ptr), None, 0)
         if hbmp and bits_ptr.value:
@@ -637,10 +823,10 @@ class DynamicIsland:
             pt_dst = wintypes.POINT(win_x, win_y)
             sz = wintypes.SIZE(win_w, win_h)
             pt_src = wintypes.POINT(0, 0)
-            blend = BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+            blend = BLENDFUNCTION(0, 0, 255, 1)
             user32.UpdateLayeredWindow(
                 hwnd, hdc_screen, ctypes.byref(pt_dst), ctypes.byref(sz),
-                hdc_mem, ctypes.byref(pt_src), 0, ctypes.byref(blend), 2,  # ULW_ALPHA
+                hdc_mem, ctypes.byref(pt_src), 0, ctypes.byref(blend), 2,
             )
             gdi32.SelectObject(hdc_mem, old_bmp)
             gdi32.DeleteObject(hbmp)
