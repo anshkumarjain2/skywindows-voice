@@ -90,7 +90,8 @@ def _win32_apis():
     try:
         shcore = ctypes.windll.shcore
         shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
-        shcore.SetProcessDpiAwareness.restype = ctypes.HRESULT
+        # Keep raw integer return (not HRESULT) because mss shares windll.shcore and ignores E_ACCESSDENIED.
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_long
     except Exception:
         shcore = None
     return {
