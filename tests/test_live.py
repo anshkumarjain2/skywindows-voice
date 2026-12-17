@@ -280,3 +280,251 @@ def test_scroll_is_capped_at_two_turns_per_direction():
     assert by_id["1"] == OK
     assert by_id["2"] == OK
     assert "error" in by_id["3"]
+
+
+async def _wait_for(pred, timeout: float = 2.5) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not pred():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError("timed out waiting for condition")
+        await asyncio.sleep(0.02)
+
+
+def test_ctrl_t_repeat_and_arg_variants_are_blocked():
+    assert Session._action_signature("hotkey", {"keys": "Ctrl+T", "repeat": 4}) == ("hotkey", "ctrl+t")
+    assert Session._action_signature("hotkey", {"keys": "t + Control", "repeat": 1}) == ("hotkey", "ctrl+t")
+
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [{"id": "1", "name": "hotkey", "args": {"keys": "Ctrl+T", "repeat": 4}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "2", "name": "hotkey", "args": {"keys": "ctrl+t"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "3", "name": "hotkey", "args": {"keys": "t + Control", "repeat": 1}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws.sent if "toolResponse" in m) >= 3, timeout=3.0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    by_id = {r["id"]: r["response"] for r in resps}
+    assert by_id["1"] == OK
+    assert "error" in by_id["2"]
+    assert "error" in by_id["3"]
+
+
+def test_open_app_normalization_and_domain_dedup():
+    assert Session._normalize_open_target("https://www.YouTube.com/") == ("https://www.youtube.com", "youtube.com")
+    assert Session._normalize_open_target("Notepad.exe") == ("notepad", None)
+
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [{"id": "1", "name": "open_app", "args": {"name": "https://www.YouTube.com/"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "2", "name": "open_app", "args": {"name": "https://youtube.com/results?search_query=wind"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "3", "name": "open_app", "args": {"name": "Notepad.exe"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "4", "name": "open_app", "args": {"name": "notepad"}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws.sent if "toolResponse" in m) >= 4, timeout=3.5)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    by_id = {r["id"]: r["response"] for r in resps}
+    assert by_id["1"] == OK
+    assert "error" in by_id["2"]
+    assert by_id["3"] == OK
+    assert "error" in by_id["4"]
+
+    # An errored open_app must not poison subsequent calls to the same domain.
+    attempts = []
+
+    class FlakyOpenHands:
+        def cursor(self):
+            return None
+
+        async def execute(self, name, args):
+            attempts.append(args["name"])
+            if len(attempts) == 1:
+                return {"error": "launch failed"}
+            return OK
+
+    script2 = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [{"id": "e1", "name": "open_app", "args": {"name": "https://example.com/1"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "e2", "name": "open_app", "args": {"name": "https://example.com/2"}}]}}),
+    ]
+    ws2 = FakeWS(script2)
+    s2 = Session(ws2, Shared(), FakeScreen(), FlakyOpenHands(), FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+
+    async def scenario2():
+        runner = asyncio.create_task(s2.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws2.sent if "toolResponse" in m) >= 2, timeout=3.0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario2(), timeout=5)
+    resps2 = [m["toolResponse"]["functionResponses"][0] for m in ws2.sent if "toolResponse" in m]
+    assert resps2[0]["response"] == {"error": "launch failed"}
+    assert resps2[1]["response"] == OK
+
+
+def test_voice_barge_in_cancels_active_tool_batch_and_clears_speaker():
+    events: list[tuple[str, str]] = []
+
+    class SlowHands:
+        def cursor(self):
+            return None
+
+        async def execute(self, name, args):
+            events.append(("start", name))
+            if name == "wait":
+                try:
+                    await asyncio.sleep(1.5)
+                    events.append(("done", name))
+                except asyncio.CancelledError:
+                    events.append(("cancelled", name))
+                    raise
+            return OK
+
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [
+            {"id": "w1", "name": "wait", "args": {"seconds": 1.5}},
+            {"id": "c2", "name": "click", "args": {"x": 100, "y": 200}},
+        ]}}),
+    ]
+    ws = FakeWS(script)
+    shared = Shared(talking=True, vad_gate=True, full_duplex=False)
+    speaker = FakeSpeaker()
+    speaker.is_playing = True
+    mic_q: asyncio.Queue = asyncio.Queue()
+    session = Session(ws, shared, FakeScreen(), SlowHands(), speaker, mic_q, "gemini-4-live")
+
+    quiet = b"\x10\x00" * 320
+    loud = b"\x00\x10" * 320
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        try:
+            await _wait_for(lambda: ("start", "wait") in events and session._acting)
+            # Quiet ambient sound must not trigger barge-in while speaker/acting are busy.
+            mic_q.put_nowait(quiet)
+            mic_q.put_nowait(quiet)
+            await asyncio.sleep(0.06)
+            assert speaker.cleared == 0
+            assert not [m for m in ws.sent if "realtimeInput" in m and "audio" in m["realtimeInput"]]
+
+            # Loud deliberate voice interrupts speaker + active tool batch and streams upstream.
+            mic_q.put_nowait(loud)
+            await _wait_for(
+                lambda: any("toolResponse" in m for m in ws.sent) and "audio" in sent_kinds(ws),
+                timeout=2.5,
+            )
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    assert speaker.cleared >= 1
+    assert ("cancelled", "wait") in events
+    assert ("start", "click") not in events
+    responses = next(m["toolResponse"]["functionResponses"] for m in ws.sent if "toolResponse" in m)
+    assert [(r["id"], r["response"]) for r in responses] == [
+        ("w1", {"error": "cancelled"}),
+        ("c2", {"error": "cancelled"}),
+    ]
+
+
+def test_session_cancel_current_and_mid_batch_tool_cancellation():
+    events: list[tuple[str, str]] = []
+
+    class SlowHands:
+        def cursor(self):
+            return None
+
+        async def execute(self, name, args):
+            events.append(("start", name))
+            if name == "wait":
+                try:
+                    await asyncio.sleep(1.5)
+                except asyncio.CancelledError:
+                    events.append(("cancelled", name))
+                    raise
+            return OK
+
+    # Direct cancel_current() aborts active tool batch and clears speaker.
+    script1 = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [
+            {"id": "w1", "name": "wait", "args": {"seconds": 1.5}},
+            {"id": "c2", "name": "click", "args": {"x": 5, "y": 5}},
+        ]}}),
+    ]
+    ws1 = FakeWS(script1)
+    sp1 = FakeSpeaker()
+    sp1.is_playing = True
+    s1 = Session(ws1, Shared(), FakeScreen(), SlowHands(), sp1, asyncio.Queue(), "gemini-4-live")
+
+    async def scenario1():
+        runner = asyncio.create_task(s1.run())
+        try:
+            await _wait_for(lambda: ("start", "wait") in events and s1._active_tool_task is not None)
+            s1.cancel_current()
+            await _wait_for(lambda: any("toolResponse" in m for m in ws1.sent))
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario1(), timeout=5)
+    assert sp1.cleared >= 1
+    assert ("cancelled", "wait") in events
+    assert ("start", "click") not in events
+    r1 = next(m["toolResponse"]["functionResponses"] for m in ws1.sent if "toolResponse" in m)
+    assert [(r["id"], r["response"]) for r in r1] == [
+        ("w1", {"error": "cancelled"}),
+        ("c2", {"error": "cancelled"}),
+    ]
+
+    # Mid-batch toolCallCancellation cancels only the targeted running call and lets subsequent calls run.
+    events.clear()
+    script2 = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [
+            {"id": "w2", "name": "wait", "args": {"seconds": 1.5}},
+            {"id": "c3", "name": "click", "args": {"x": 5, "y": 5}},
+        ]}}),
+        (0.10, {"toolCallCancellation": {"ids": ["w2"]}}),
+    ]
+    ws2 = FakeWS(script2)
+    s2 = Session(ws2, Shared(), FakeScreen(), SlowHands(), FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+
+    async def scenario2():
+        runner = asyncio.create_task(s2.run())
+        try:
+            await _wait_for(lambda: any("toolResponse" in m for m in ws2.sent))
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario2(), timeout=5)
+    assert ("cancelled", "wait") in events
+    assert ("start", "click") in events
+    r2 = next(m["toolResponse"]["functionResponses"] for m in ws2.sent if "toolResponse" in m)
+    assert [(r["id"], r["response"]) for r in r2] == [
+        ("w2", {"error": "cancelled"}),
+        ("c3", OK),
+    ]

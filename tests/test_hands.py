@@ -1,3 +1,6 @@
+import asyncio
+import types
+
 from windows_wind.hands import OK, Hands
 from helpers import Confirm, run
 
@@ -83,6 +86,44 @@ def test_talk_and_stop_keys_are_reserved():
     h, _ = dry()
     assert "error" in run(h.execute("hotkey", {"keys": "f9"}))
     assert "error" in run(h.execute("hotkey", {"keys": "ctrl+f12"}))
+    assert "error" in run(h.execute("hotkey", {"keys": "Alt+Control+Q"}))
+
+
+def test_stop_action_executes_cleanly_without_os_calls():
+    for dry_mode in (True, False):
+        h = Hands(RECT, dry_mode, Confirm(False))
+        assert run(h.execute("stop_action", {})) == {"result": "ok", "stopped": True}
+        assert run(h.execute("stop_action", {"reason": None})) == {"result": "ok", "stopped": True}
+
+
+def test_hotkey_repeat_is_cancellable_mid_loop():
+    h, _ = dry()
+    pressed: list[tuple[str, ...]] = []
+
+    def fake_hotkey(*keys):
+        pressed.append(keys)
+
+    h.dry_run = False
+    h.pg = types.SimpleNamespace(KEYBOARD_KEYS={"ctrl", "t"}, hotkey=fake_hotkey, FailSafeException=RuntimeError)
+
+    async def scenario():
+        task = asyncio.create_task(h.execute("hotkey", {"keys": "ctrl+t", "repeat": 10}))
+        while len(pressed) < 2:
+            await asyncio.sleep(0.002)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return True
+        return False
+
+    assert run(scenario()) is True
+    assert 2 <= len(pressed) < 10
+
+
+def test_hotkey_none_repeat_defaults_to_one():
+    h, _ = dry()
+    assert run(h.execute("hotkey", {"keys": "ctrl+t", "repeat": None})) == OK
 
 
 def test_hotkey_length_limits():
