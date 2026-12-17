@@ -1,6 +1,6 @@
 # Code of Conduct
 
-We want deskhand to be a friendly, useful place for everyone, whatever their background or experience.
+We want `windows-wind` to be a friendly, useful place for everyone, whatever their background or experience.
 
 **Do:** be kind and patient, assume good intent, give specific and constructive feedback, and welcome beginners. Disagree about ideas, not about people.
 

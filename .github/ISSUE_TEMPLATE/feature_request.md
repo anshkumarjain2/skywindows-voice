@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: An idea to make deskhand better
+about: An idea to make windows-wind better
 labels: enhancement
 ---
 

@@ -1,6 +1,6 @@
 # Security
 
-deskhand moves a real mouse and presses real keys on behalf of an AI model, so security reports are taken seriously.
+`windows-wind` moves a real mouse and presses real keys on behalf of an AI model, so security reports are taken seriously.
 
 ## Reporting a vulnerability
 
@@ -11,7 +11,7 @@ We aim to reply within a few days. Please give us reasonable time to fix the pro
 ## What counts
 
 - A way to make the model run a command, open an arbitrary file or path, or press the reserved talk and stop keys
-- A way around the confirmation prompts in `src/deskhand/safety.py`
+- A way around the confirmation prompts in `src/windows_wind/safety.py`
 - Prompt-injection routes where text on a web page or document makes the agent act against the user
 - Anything that leaks the API key, writes secrets to disk or the log, or sends data other than the microphone audio and screen frames described in the README
 

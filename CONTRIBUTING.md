@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. deskhand is small on purpose, so most changes are easy to review. Because it controls a real computer, a few files get extra scrutiny (see [Safety-sensitive files](#safety-sensitive-files)).
+Thanks for helping. `windows-wind` is small on purpose, so most changes are easy to review. Because it controls a real computer, a few files get extra scrutiny (see [Safety-sensitive files](#safety-sensitive-files)).
 
 ## Set up
 
@@ -32,9 +32,9 @@ Nothing in the test suite touches a real screen, microphone, mouse or network. `
 
 ## Adding a tool
 
-1. **Declare it** in `src/deskhand/tools.py` (name, description, JSON-schema parameters).
-2. **Implement it** as `async def _do_<name>(self, args)` in `src/deskhand/hands.py`. Validate every argument, return `{"error": "..."}` for bad input, and support `--dry-run` by logging with `self._log(...)` instead of acting.
-3. **Gate it** in `src/deskhand/safety.py` if it can destroy data or leave the machine.
+1. **Declare it** in `src/windows_wind/tools.py` (name, description, JSON-schema parameters).
+2. **Implement it** as `async def _do_<name>(self, args)` in `src/windows_wind/hands.py`. Validate every argument, return `{"error": "..."}` for bad input, and support `--dry-run` by logging with `self._log(...)` instead of acting.
+3. **Gate it** in `src/windows_wind/safety.py` if it can destroy data or leave the machine.
 4. **Test it** in `tests/test_hands.py`. `tests/test_tools.py` fails if a declared tool has no implementation or the other way round.
 5. **Document it** in the README and `docs/safety.md`.
 
@@ -51,7 +51,7 @@ Changes to `safety.py`, `hands.py`, `tools.py` or `prompt.py` need a second look
 
 ## Reporting bugs
 
-Open an issue using the bug template. Include your Windows version, Python version, `python -m deskhand --version`, display scaling and the console output. **Remove your API key** if it appears anywhere. For security problems, see [SECURITY.md](SECURITY.md) instead.
+Open an issue using the bug template. Include your Windows version, Python version, `python -m windows_wind --version`, display scaling and the console output. **Remove your API key** if it appears anywhere. For security problems, see [SECURITY.md](SECURITY.md) instead.
 
 ## Good first contributions
 

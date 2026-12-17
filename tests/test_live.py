@@ -1,9 +1,9 @@
 import asyncio
 import base64
 
-from deskhand.hands import OK, Hands
-from deskhand.live import Rotate, Session, Shared, build_setup
-from deskhand.tools import TOOLS
+from windows_wind.hands import OK, Hands
+from windows_wind.live import Rotate, Session, Shared, build_setup
+from windows_wind.tools import TOOLS
 from helpers import Confirm, FakeScreen, FakeSpeaker, FakeWS, run, sent_kinds
 
 

@@ -3,22 +3,32 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deskhand"
+name = "windows-wind"
 dynamic = ["version"]
-description = "Open-source voice-and-screen computer-use agent for Windows, built on the Gemini Live API"
+description = "Open-source hands-free voice-and-screen AI desktop agent for Windows with a Dynamic Island HUD, built on Gemini Live"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-authors = [{ name = "deskhand contributors" }]
-keywords = ["voice", "computer-use", "agent", "gemini", "windows", "automation"]
+authors = [{ name = "windows-wind contributors" }]
+keywords = [
+  "voice",
+  "computer-use",
+  "desktop-agent",
+  "gemini-live",
+  "windows",
+  "dynamic-island",
+  "automation",
+]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "License :: OSI Approved :: MIT License",
 ]
-# This tool injects mouse and keyboard input, so the runtime dependency list is kept short.
-# Ranges are loose while the project is young; tighten to exact pins before a 1.0 release.
+# Injects OS mouse and keyboard input, so runtime dependencies are intentionally minimal.
 dependencies = [
   "websockets>=14,<16",
   "mss>=9",
@@ -31,10 +41,17 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.8"]
 
 [project.scripts]
-deskhand = "deskhand.cli:main"
+windows-wind = "windows_wind.cli:main"
+wind = "windows_wind.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/anshkumarjain2/windows-wind"
+Repository = "https://github.com/anshkumarjain2/windows-wind"
+Issues = "https://github.com/anshkumarjain2/windows-wind/issues"
+Changelog = "https://github.com/anshkumarjain2/windows-wind/blob/main/CHANGELOG.md"
 
 [tool.setuptools.dynamic]
-version = { attr = "deskhand.__version__" }
+version = { attr = "windows_wind.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

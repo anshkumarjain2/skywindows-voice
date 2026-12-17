@@ -15,7 +15,7 @@ labels: bug
 **Your setup**
 - Windows version:
 - Python version:
-- deskhand version (`python -m deskhand --version`):
+- windows-wind version (`python -m windows_wind --version`):
 - Model (`--model`):
 - Screen: resolution, scaling % (Settings > Display), number of monitors:
 

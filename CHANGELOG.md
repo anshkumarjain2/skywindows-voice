@@ -4,9 +4,27 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+Renamed project from `deskhand` to **windows-wind** (`wind` / `windows-wind` CLI) with the **Wind** assistant persona and major UX, speed, and UI upgrades.
+
+### Added
+- 4-tier Apple-style native layered Dynamic Island HUD (`WS_EX_LAYERED`, `WDA_EXCLUDEFROMCAPTURE`, hover/click expanded card, inline `Allow`/`Deny` confirmation buttons)
+- Windows UI Automation tools (`get_ui_elements`, `click_element` with role filtering, visual reading-order indexing, and fuzzy token matching)
+- Windows Start Menu `.lnk` and Store/MSIX `StartApps` launcher in `open_app`
+- Window management tools (`focus_window`, `maximize_window`, `close_window`, `list_windows`, `drag`)
+- Hands-free default mode with adaptive local VAD pre-roll, laptop speaker echo-gating, and `--push-to-talk` / `--headphones` / `--no-ui` CLI flags
+- Cross-turn repeat circuit breaker and same-batch deduplication/scroll merging
+- Automatic `.env` loading from the working directory on CLI launch
+
+### Changed
+- Fast Win32 `SendInput` Unicode typing and `hotkey(repeat=...)` support
+- Tuned JPEG quality (`60`) and `ChangeGate` handling on speech start to cut round-trip latency
+- Improved WebSocket reconnect handling for keepalive timeouts and stale session-resumption handles
+
 ## [0.1.0] - 2026-12-16
 
-First public version.
+First public version (originally under `deskhand`).
 
 ### Added
 - Push-to-talk voice agent for Windows on the Gemini Live API (one WebSocket for voice, screen and tool calls)

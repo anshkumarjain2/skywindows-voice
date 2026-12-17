@@ -1,11 +1,11 @@
-# deskhand: short commands for contributors. On Windows without make, run the commands directly
+# windows-wind: short commands for contributors. On Windows without make, run the commands directly
 # (see CONTRIBUTING.md).
 PY ?= python
 
 .PHONY: help install test lint fmt dry-run run clean
 
 help:
-	@echo "make install   install deskhand and the dev tools (pytest, ruff)"
+	@echo "make install   install windows-wind and the dev tools (pytest, ruff)"
 	@echo "make test      run the tests (no microphone, screen or network needed)"
 	@echo "make lint      ruff check"
 	@echo "make fmt       ruff format, then apply safe lint fixes"
@@ -27,10 +27,10 @@ fmt:
 	$(PY) -m ruff check --fix .
 
 dry-run:
-	$(PY) -m deskhand --dry-run
+	$(PY) -m windows_wind --dry-run
 
 run:
-	$(PY) -m deskhand
+	$(PY) -m windows_wind
 
 clean:
 	rm -rf build dist .pytest_cache .ruff_cache src/*.egg-info

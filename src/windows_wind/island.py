@@ -148,7 +148,7 @@ class DynamicIsland:
     def start(self) -> None:
         if sys.platform != "win32" or self._thread is not None:
             return
-        self._thread = threading.Thread(target=self._run_win32, name="deskhand-island", daemon=True)
+        self._thread = threading.Thread(target=self._run_win32, name="windows-wind-island", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=2.5)
 
@@ -320,7 +320,7 @@ class DynamicIsland:
         }
 
         hinst = kernel32.GetModuleHandleW(None)
-        cls_name = f"DeskhandAppleIsland_{os.getpid()}_{id(self)}"
+        cls_name = f"WindowsWindIsland_{os.getpid()}_{id(self)}"
 
         def signed_xy(lp: int) -> tuple[int, int]:
             x = lp & 0xFFFF

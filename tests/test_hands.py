@@ -1,4 +1,4 @@
-from deskhand.hands import OK, Hands
+from windows_wind.hands import OK, Hands
 from helpers import Confirm, run
 
 RECT = (0, 0, 1920, 1080)

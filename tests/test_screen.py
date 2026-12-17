@@ -2,7 +2,7 @@ import io
 
 from PIL import Image
 
-from deskhand.screen import ChangeGate, Screen
+from windows_wind.screen import ChangeGate, Screen
 from helpers import stub_mss
 
 

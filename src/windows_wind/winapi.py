@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-ISLAND_WINDOW_TITLE = "deskhand-island"
+ISLAND_WINDOW_TITLE = "windows-wind-island"
 
 _APP_INDEX_LOCK = threading.Lock()
 _APP_INDEX: list[tuple[str, str, str]] | None = None  # (name_lower, kind: 'lnk'|'appid', target)
@@ -364,7 +364,7 @@ def warm_app_index() -> None:
         with _APP_INDEX_LOCK:
             _APP_INDEX = idx
 
-    threading.Thread(target=_run, name="deskhand-app-index", daemon=True).start()
+    threading.Thread(target=_run, name="windows-wind-app-index", daemon=True).start()
 
 
 def _get_app_index() -> list[tuple[str, str, str]]:

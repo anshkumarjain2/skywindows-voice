@@ -1,4 +1,4 @@
-"""Lets `python -m deskhand` work."""
+"""Lets `python -m windows_wind` work."""
 
 from .cli import main
 

@@ -1,7 +1,7 @@
 import json
 
-from deskhand.hands import Hands
-from deskhand.tools import TOOL_NAMES, TOOLS
+from windows_wind.hands import Hands
+from windows_wind.tools import TOOL_NAMES, TOOLS
 
 
 def test_declarations_are_well_formed():
