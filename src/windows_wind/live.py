@@ -10,12 +10,14 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit, urlunsplit
 
 from .audio import pcm_level
 from .console import say
 from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, MIC_RATE, MIN_FRAME_GAP
 from .island import NoopIsland
 from .prompt import SYSTEM_PROMPT
+from .safety import HOTKEY_ALIASES
 from .screen import ChangeGate
 from .tools import TOOLS
 
@@ -96,9 +98,14 @@ def _describe_calls(calls: list[dict]) -> str:
             parts.append("Drag")
         elif name == "list_windows":
             parts.append("Checking windows")
+        elif name == "stop_action":
+            parts.append("Stopping")
         else:
             parts.append(name.replace("_", " ").title())
     return " · ".join(parts)
+
+
+_MOD_ORDER = {"ctrl": 0, "alt": 1, "shift": 2, "win": 3}
 
 
 class Session:
@@ -134,6 +141,11 @@ class Session:
         self._turn_reset_done = False
         self._said_in = ""
         self._said_out = ""
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._active_tool_task: asyncio.Task | None = None
+        self._active_exec_task: asyncio.Task | None = None
+        self._active_call_id: str | None = None
+        self._cancel_requested: bool = False
 
     async def _send(self, obj: dict) -> None:
         async with self._send_lock:
@@ -143,6 +155,7 @@ class Session:
                 raise Rotate("send timed out") from exc
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         self.island.set_state("connecting")
         await self._send(build_setup(self.model, self.shared.handle))
         tasks = [asyncio.create_task(c) for c in (self._recv(), self._mic(), self._video(), self._tools())]
@@ -192,6 +205,13 @@ class Session:
         cancel = msg.get("toolCallCancellation")
         if isinstance(cancel, dict):
             self.cancelled.update(str(i) for i in cancel.get("ids") or [])
+            if (
+                self._active_call_id is not None
+                and self._active_call_id in self.cancelled
+                and self._active_exec_task is not None
+                and not self._active_exec_task.done()
+            ):
+                self._active_exec_task.cancel()
         content = msg.get("serverContent")
         if isinstance(content, dict):
             self._server_content(content)
@@ -232,10 +252,47 @@ class Session:
         self._said_in = self._said_out = ""
         self._turn_reset_done = False
 
+    def cancel_current(self) -> None:
+        """Immediately stop speaker output and cancel any in-flight or queued tool calls."""
+        self.speaker.clear()
+        has_pending = (
+            (self._active_tool_task is not None and not self._active_tool_task.done())
+            or not self.calls_q.empty()
+        )
+        if has_pending:
+            self._cancel_requested = True
+        task = self._active_tool_task
+        if task is not None and not task.done():
+            if self._loop is not None and self._loop.is_running():
+                try:
+                    running = asyncio.get_running_loop()
+                except RuntimeError:
+                    running = None
+                if running is self._loop:
+                    task.cancel()
+                else:
+                    self._loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
+        self.island.set_state("listening", "Interrupted — listening")
+
     async def _send_audio(self, chunk: bytes) -> None:
         await self._send({"realtimeInput": {
             "audio": {"data": base64.b64encode(chunk).decode(), "mimeType": f"audio/pcm;rate={MIC_RATE}"}
         }})
+
+    async def _flush_speech_onset(
+        self, preroll: deque[bytes], chunk: bytes, lvl: float, subtitle: str = ""
+    ) -> None:
+        self._user_speaking = True
+        self._turn_action_counts.clear()
+        self.shared.touch()
+        self.frame_now.set()
+        self.island.set_state("listening", subtitle, level=lvl)
+        for pre in preroll:
+            await self._send_audio(pre)
+        preroll.clear()
+        await self._send_audio(chunk)
 
     # -- outgoing: microphone
     async def _mic(self) -> None:
@@ -245,6 +302,7 @@ class Session:
         noise_floor = 0.007
         speech_hits = 0
         hangover_until = 0.0
+        barge_grace_until = 0.0
 
         while True:
             chunk = await self.mic_q.get()
@@ -257,23 +315,55 @@ class Session:
                 was_talking = False
                 self._user_speaking = False
                 speech_hits = 0
+                barge_grace_until = 0.0
                 preroll.clear()
                 continue
 
-            # Prevent laptop speakers from echoing back, and don't interrupt hands-free mode mid-action with noise.
-            speaker_busy = not self.shared.full_duplex and getattr(self.speaker, "is_playing", False)
-            if speaker_busy or (self.shared.vad_gate and self._acting):
-                if was_talking:
-                    await self._send({"realtimeInput": {"audioStreamEnd": True}})
-                    self.island.set_level(0.0)
-                was_talking = False
-                self._user_speaking = False
-                speech_hits = 0
-                preroll.clear()
-                continue
-
+            now = time.monotonic()
             lvl = pcm_level(chunk)
+            # Suppress speaker echo and mid-action noise, but allow deliberate voice barge-in ("stop"/"cancel").
+            speaker_busy = not self.shared.full_duplex and getattr(self.speaker, "is_playing", False)
+            guarded = (speaker_busy or (self.shared.vad_gate and self._acting)) and now >= barge_grace_until
+            if guarded:
+                barge_thresh = max(0.032, noise_floor * 3.8)
+                strong_barge = max(0.08, barge_thresh * 2.0)
+                if lvl >= strong_barge:
+                    speech_hits = max(speech_hits + 1, 2)
+                elif lvl >= barge_thresh:
+                    speech_hits += 1
+                else:
+                    speech_hits = 0
+                    if speaker_busy:
+                        preroll.clear()
+                    else:
+                        noise_floor = min(0.030, max(0.004, noise_floor * 0.96 + lvl * 0.04))
+                        preroll.append(chunk)
+
+                if speech_hits >= 2:
+                    self.cancel_current()
+                    await self._flush_speech_onset(preroll, chunk, lvl, "Interrupted — listening")
+                    was_talking = True
+                    speech_hits = 0
+                    hangover_until = now + 0.65
+                    barge_grace_until = now + 0.45
+                else:
+                    if lvl >= barge_thresh:
+                        preroll.append(chunk)
+                    if was_talking:
+                        await self._send({"realtimeInput": {"audioStreamEnd": True}})
+                        self.island.set_level(0.0)
+                    was_talking = False
+                    self._user_speaking = False
+                continue
+
+            if not self.shared.vad_gate and self._acting and not was_talking:
+                if lvl >= max(0.032, noise_floor * 3.8):
+                    self.cancel_current()
+                    self.island.set_state("listening", "Interrupted — listening", level=lvl)
+                    barge_grace_until = now + 0.45
+
             if not self.shared.vad_gate:
+                preroll.clear()
                 self.island.set_level(lvl)
                 if not was_talking:
                     self._user_speaking = True
@@ -284,7 +374,6 @@ class Session:
                 was_talking = True
                 continue
 
-            now = time.monotonic()
             thresh = max(0.014, noise_floor * 2.1)
             strong = max(0.024, noise_floor * 3.0)
             if lvl >= strong:
@@ -310,29 +399,21 @@ class Session:
                     self.island.set_state(self._idle_state())
                     preroll.clear()
             elif speech_hits >= 2:
-                self._user_speaking = True
-                self._turn_action_counts.clear()
-                self.shared.touch()
-                self.frame_now.set()
-                self.island.set_state("listening", level=lvl)
-                for pre in preroll:
-                    await self._send_audio(pre)
-                preroll.clear()
-                await self._send_audio(chunk)
+                await self._flush_speech_onset(preroll, chunk, lvl)
                 was_talking = True
             else:
                 self.island.set_level(lvl * 0.18)
                 preroll.append(chunk)
 
     # -- outgoing: screen frames
-    async def _send_frame(self, force: bool) -> bool:
+    async def _send_frame(self, force: bool, *, bypass_gate: bool = False) -> bool:
         async with self._frame_lock:
             min_gap = ACTION_FRAME_GAP if force else MIN_FRAME_GAP
             gap = min_gap - (time.monotonic() - self._last_frame)
             if gap > 0:
                 await asyncio.sleep(gap)
             jpeg, thumb = await asyncio.to_thread(self.screen.frame, self.hands.cursor)
-            if force:
+            if force or bypass_gate:
                 self.gate.last = thumb
             elif not self.gate.changed(thumb):
                 return False
@@ -347,10 +428,22 @@ class Session:
         while True:
             await self.frame_now.wait()
             self.frame_now.clear()
-            # Send at speech onset only when screen changed; keeps voice uplink uncongested.
-            await self._send_frame(force=False)
+            # Send one paced frame at speech onset so Gemini always sees current focus/UI.
+            await self._send_frame(force=False, bypass_gate=True)
 
     # -- tool calls
+    @staticmethod
+    def _normalize_open_target(raw_name: str) -> tuple[str, str | None]:
+        """Return (canonical_target, domain_or_none) for open_app deduplication."""
+        target = raw_name.strip().lower()
+        if target.startswith(("http://", "https://")):
+            parsed = urlsplit(target)
+            path = parsed.path.rstrip("/")
+            norm_url = urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+            domain = parsed.netloc.removeprefix("www.") or None
+            return norm_url, domain
+        return target.removesuffix(".exe").strip(), None
+
     @staticmethod
     def _action_signature(name: str, args: dict) -> tuple[str, str] | None:
         if name not in {
@@ -361,118 +454,222 @@ class Session:
         if not isinstance(args, dict):
             return (name, "{}")
         if name == "click":
-            bx = round(float(args.get("x", 0)) / 20.0)
-            by = round(float(args.get("y", 0)) / 20.0)
-            return (name, f"{bx}:{by}:{args.get('button', 'left')}:{args.get('clicks', 1)}")
+            try:
+                bx = round(float(args.get("x", 0)) / 20.0)
+                by = round(float(args.get("y", 0)) / 20.0)
+                clicks = int(args.get("clicks", 1))
+            except (TypeError, ValueError):
+                return (name, json.dumps(args, sort_keys=True, default=str))
+            return (name, f"{bx}:{by}:{str(args.get('button', 'left')).lower()}:{clicks}")
         if name == "scroll":
             return (name, str(args.get("direction", "down")).lower())
         if name == "type_text":
             norm_txt = re.sub(r"[^a-z0-9]+", " ", str(args.get("text", "")).lower()).strip()
             return (name, f"{norm_txt}:{bool(args.get('press_enter', False))}")
-        return (name, json.dumps(args, sort_keys=True))
+        if name == "hotkey":
+            raw_keys = [
+                HOTKEY_ALIASES.get(k, k)
+                for k in re.split(r"\s*\+\s*", str(args.get("keys", "")).strip().lower())
+                if k
+            ]
+            norm_keys = sorted(
+                raw_keys,
+                key=lambda k: (0, _MOD_ORDER[k]) if k in _MOD_ORDER else (1, k),
+            )
+            return (name, "+".join(norm_keys))
+        if name == "open_app":
+            norm_target, _ = Session._normalize_open_target(str(args.get("name", "")))
+            return (name, norm_target)
+        if name in {"focus_window", "close_window", "maximize_window"}:
+            return (name, str(args.get("title", "")).strip().lower())
+        if name == "click_element":
+            try:
+                index = int(args.get("index", 1))
+                clicks = int(args.get("clicks", 1))
+            except (TypeError, ValueError):
+                return (name, json.dumps(args, sort_keys=True, default=str))
+            return (
+                name,
+                f"{str(args.get('name', '')).strip().lower()}:{str(args.get('kind', '')).strip().lower()}"
+                f":{index}:{str(args.get('button', 'left')).lower()}:{clicks}",
+            )
+        return (name, json.dumps(args, sort_keys=True, default=str))
+
+    async def _exec_tool(self, cid: str, name: str, args: dict) -> dict:
+        """Execute a single tool call inside a cancellable child task."""
+        self._active_call_id = cid
+        task = asyncio.create_task(self.hands.execute(name, args))
+        self._active_exec_task = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if cid in self.cancelled and not self._cancel_requested:
+                return {"error": "cancelled"}
+            raise
+        finally:
+            if self._active_exec_task is task:
+                self._active_exec_task = None
+            if self._active_call_id == cid:
+                self._active_call_id = None
+
+    async def _run_tool_batch(
+        self, calls: list[dict], responses: list[dict], handled_indices: set[int]
+    ) -> None:
+        read_only_tools = {"get_ui_elements", "list_windows", "stop_action"}
+        nav_keys = {"tab", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
+        ui_settle_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click"}
+        needs_settle = False
+        all_read_only = bool(calls)
+        seen_batch: set[tuple[str, str]] = set()
+        idx = 0
+        while idx < len(calls):
+            fc = calls[idx]
+            cid, name = str(fc.get("id", "")), fc.get("name", "")
+            args = fc.get("args") or {}
+            sig = self._action_signature(name, args)
+            if name not in read_only_tools:
+                all_read_only = False
+            if name in ui_settle_tools or (
+                name == "type_text" and isinstance(args, dict) and args.get("press_enter")
+            ) or (
+                name == "hotkey" and sig is not None
+                and any(k in sig[1] for k in ("enter", "ctrl+t", "ctrl+w", "win", "alt+tab"))
+            ):
+                needs_settle = True
+            if cid in self.cancelled or self._cancel_requested:
+                responses.append({"id": cid, "name": name, "response": {"error": "cancelled"}})
+                handled_indices.add(idx)
+                idx += 1
+                continue
+            # Collapse consecutive identical scroll calls into one smooth scroll.
+            if name == "scroll" and isinstance(args, dict):
+                direction = str(args.get("direction", "down")).lower()
+                total_amt = int(args.get("amount", 5))
+                extra: list[tuple[int, str]] = []
+                j = idx + 1
+                while j < len(calls):
+                    nfc = calls[j]
+                    nargs = nfc.get("args") or {}
+                    ncid = str(nfc.get("id", ""))
+                    if (
+                        nfc.get("name") == "scroll"
+                        and ncid not in self.cancelled
+                        and isinstance(nargs, dict)
+                        and str(nargs.get("direction", "down")).lower() == direction
+                    ):
+                        total_amt += int(nargs.get("amount", 5))
+                        extra.append((j, ncid))
+                        j += 1
+                    else:
+                        break
+                merged_args = dict(args)
+                merged_args["amount"] = min(max(total_amt, 1), 40)
+                scroll_sig = ("scroll", direction)
+                if self._turn_action_counts.get(scroll_sig, 0) >= 2:
+                    result = {
+                        "error": "duplicate action blocked: already scrolled this direction twice; verify screen or try click_element"
+                    }
+                else:
+                    result = await self._exec_tool(cid, name, merged_args)
+                    if isinstance(result, dict) and "error" not in result:
+                        self._turn_action_counts[scroll_sig] = self._turn_action_counts.get(scroll_sig, 0) + 1
+                responses.append({"id": cid, "name": name, "response": result})
+                handled_indices.add(idx)
+                for eidx, ecid in extra:
+                    responses.append({"id": ecid, "name": name, "response": result})
+                    handled_indices.add(eidx)
+                idx = j
+                continue
+
+            domain_sig: tuple[str, str] | None = None
+            if name == "open_app" and isinstance(args, dict):
+                _, domain = self._normalize_open_target(str(args.get("name", "")))
+                if domain:
+                    domain_sig = ("open_app_domain", domain)
+
+            if sig and sig in seen_batch:
+                responses.append({"id": cid, "name": name, "response": {"result": "ok", "note": "deduplicated"}})
+                handled_indices.add(idx)
+                idx += 1
+                continue
+            if sig:
+                count = self._turn_action_counts.get(sig, 0)
+                is_nav = name == "hotkey" and sig[1] in nav_keys
+                limit = 3 if is_nav else (2 if name == "scroll" else 1)
+                domain_hit = domain_sig is not None and self._turn_action_counts.get(domain_sig, 0) >= 1
+                if count >= limit or domain_hit:
+                    responses.append({
+                        "id": cid,
+                        "name": name,
+                        "response": {
+                            "error": "duplicate action blocked: already ran for this command; verify screen or try another method"
+                        },
+                    })
+                    handled_indices.add(idx)
+                    idx += 1
+                    continue
+            result = await self._exec_tool(cid, name, args)
+            if sig and isinstance(result, dict) and "error" not in result:
+                seen_batch.add(sig)
+                self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
+                if domain_sig is not None:
+                    self._turn_action_counts[domain_sig] = self._turn_action_counts.get(domain_sig, 0) + 1
+            responses.append({"id": cid, "name": name, "response": result})
+            handled_indices.add(idx)
+            idx += 1
+
+        self.shared.touch()
+        if not all_read_only and not self._cancel_requested:
+            await asyncio.sleep(0.14 if needs_settle else 0.04)
+            if not self._cancel_requested:
+                await self._send_frame(force=True)
 
     async def _tools(self) -> None:
         await self.ready.wait()
-        read_only_tools = {"get_ui_elements", "list_windows"}
-        nav_keys = {"tab", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
-        ui_settle_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click"}
         while True:
             calls = await self.calls_q.get()
             self._acting = True
+            responses: list[dict] = []
+            handled_indices: set[int] = set()
+            batch_task: asyncio.Task | None = None
             try:
-                responses = []
-                needs_settle = False
-                all_read_only = bool(calls)
-                seen_batch: set[tuple[str, str]] = set()
-                idx = 0
-                while idx < len(calls):
-                    fc = calls[idx]
-                    cid, name = str(fc.get("id", "")), fc.get("name", "")
-                    args = fc.get("args") or {}
-                    if name not in read_only_tools:
-                        all_read_only = False
-                    if name in ui_settle_tools or (
-                        name == "type_text" and isinstance(args, dict) and args.get("press_enter")
-                    ) or (
-                        name == "hotkey" and isinstance(args, dict)
-                        and any(k in str(args.get("keys", "")).lower() for k in ("enter", "ctrl+t", "ctrl+w", "win"))
-                    ):
-                        needs_settle = True
-                    if cid in self.cancelled:
-                        responses.append({"id": cid, "name": name, "response": {"error": "cancelled"}})
-                        idx += 1
-                        continue
-                    # Collapse consecutive identical scroll calls into one smooth scroll.
-                    if name == "scroll" and isinstance(args, dict):
-                        direction = str(args.get("direction", "down")).lower()
-                        total_amt = int(args.get("amount", 5))
-                        extra_ids = []
-                        j = idx + 1
-                        while j < len(calls):
-                            nfc = calls[j]
-                            nargs = nfc.get("args") or {}
-                            ncid = str(nfc.get("id", ""))
-                            if (
-                                nfc.get("name") == "scroll"
-                                and ncid not in self.cancelled
-                                and isinstance(nargs, dict)
-                                and str(nargs.get("direction", "down")).lower() == direction
-                            ):
-                                total_amt += int(nargs.get("amount", 5))
-                                extra_ids.append(ncid)
-                                j += 1
-                            else:
-                                break
-                        merged_args = dict(args)
-                        merged_args["amount"] = min(max(total_amt, 1), 40)
-                        sig = ("scroll", direction)
-                        if self._turn_action_counts.get(sig, 0) >= 2:
-                            result = {
-                                "error": "duplicate action blocked: already scrolled this direction twice; verify screen or try click_element"
-                            }
-                        else:
-                            result = await self.hands.execute(name, merged_args)
-                            if isinstance(result, dict) and "error" not in result:
-                                self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
-                        responses.append({"id": cid, "name": name, "response": result})
-                        for ecid in extra_ids:
-                            responses.append({"id": ecid, "name": name, "response": result})
-                        idx = j
-                        continue
-                    sig = self._action_signature(name, args)
-                    if sig and sig in seen_batch:
-                        responses.append({"id": cid, "name": name, "response": {"result": "ok", "note": "deduplicated"}})
-                        idx += 1
-                        continue
-                    if sig:
-                        count = self._turn_action_counts.get(sig, 0)
-                        is_nav = (
-                            name == "hotkey"
-                            and isinstance(args, dict)
-                            and str(args.get("keys", "")).strip().lower() in nav_keys
-                        )
-                        limit = 3 if is_nav else (2 if name == "scroll" else 1)
-                        if count >= limit:
-                            responses.append({
-                                "id": cid,
-                                "name": name,
-                                "response": {
-                                    "error": "duplicate action blocked: already ran for this command; verify screen or try another method"
-                                },
-                            })
-                            idx += 1
-                            continue
-                        seen_batch.add(sig)
-                    result = await self.hands.execute(name, args)
-                    if sig and isinstance(result, dict) and "error" not in result:
-                        self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
-                    responses.append({"id": cid, "name": name, "response": result})
-                    idx += 1
+                if self._cancel_requested:
+                    for fc in calls:
+                        responses.append({
+                            "id": str(fc.get("id", "")),
+                            "name": fc.get("name", ""),
+                            "response": {"error": "cancelled"},
+                        })
+                else:
+                    batch_task = asyncio.create_task(
+                        self._run_tool_batch(calls, responses, handled_indices)
+                    )
+                    self._active_tool_task = batch_task
+                    try:
+                        await batch_task
+                    except asyncio.CancelledError:
+                        if not self._cancel_requested:
+                            raise
+                        for idx, fc in enumerate(calls):
+                            if idx not in handled_indices:
+                                responses.append({
+                                    "id": str(fc.get("id", "")),
+                                    "name": fc.get("name", ""),
+                                    "response": {"error": "cancelled"},
+                                })
                 self.shared.touch()
-                if not all_read_only:
-                    await asyncio.sleep(0.22 if needs_settle else 0.06)
-                    await self._send_frame(force=True)
-                self.island.set_state("thinking")
-                await self._send({"toolResponse": {"functionResponses": responses}})
+                if not self._cancel_requested:
+                    self.island.set_state("thinking")
+                if responses:
+                    await self._send({"toolResponse": {"functionResponses": responses}})
+            except asyncio.CancelledError:
+                if batch_task is not None and not batch_task.done():
+                    batch_task.cancel()
+                    await asyncio.gather(batch_task, return_exceptions=True)
+                raise
             finally:
+                if self._active_tool_task is batch_task:
+                    self._active_tool_task = None
                 self._acting = False
+                if self.calls_q.empty():
+                    self._cancel_requested = False

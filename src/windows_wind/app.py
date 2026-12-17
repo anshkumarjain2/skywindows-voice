@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 
 from .audio import Mic, Speaker
 from .console import make_confirmer, say
-from .constants import VK_STOP, VK_TALK, WS_URL
+from .constants import VK_CONTROL, VK_MENU, VK_Q, VK_STOP, VK_TALK, WS_URL
 from .hands import Hands
 from .island import DynamicIsland, NoopIsland
 from .live import Rotate, Session, Shared
@@ -17,12 +18,23 @@ from .winapi import key_down, warm_app_index
 MODE_ORDER = ("auto", "ptt", "paused")
 
 
-async def poll_keys(shared: Shared, speaker: Speaker, island) -> None:
-    """F9 taps toggle mute/listen in auto mode (or holds to talk in ptt mode). F12 stops."""
+async def poll_keys(shared: Shared, speaker: Speaker, island, on_cancel=None) -> None:
+    """F9 taps toggle mute/listen in auto mode (or holds to talk in ptt mode). F12 / Ctrl+Alt+Q stops."""
     prev_talk = False
     while not shared.stop.is_set():
-        if key_down(VK_STOP):
-            say("F12: stopping")
+        stop_label = (
+            "F12"
+            if key_down(VK_STOP)
+            else "Ctrl+Alt+Q"
+            if (key_down(VK_CONTROL) and key_down(VK_MENU) and key_down(VK_Q))
+            else None
+        )
+        if stop_label is not None:
+            say(f"{stop_label}: stopping")
+            if speaker is not None:
+                speaker.clear()
+            if on_cancel is not None:
+                on_cancel()
             shared.stop.set()
             return
         down = key_down(VK_TALK)
@@ -32,6 +44,8 @@ async def poll_keys(shared: Shared, speaker: Speaker, island) -> None:
             if down and not prev_talk:
                 if getattr(speaker, "is_playing", False):
                     speaker.clear()
+                    if on_cancel is not None:
+                        on_cancel()
                     shared.mode = "auto"
                     shared.vad_gate = True
                     island.set_state("listening", "Interrupted — listening")
@@ -50,7 +64,16 @@ async def poll_keys(shared: Shared, speaker: Speaker, island) -> None:
 
 
 async def connect_loop(
-    args, key: str, shared: Shared, screen, hands, speaker, mic_q, island, ready_hint: str
+    args,
+    key: str,
+    shared: Shared,
+    screen,
+    hands,
+    speaker,
+    mic_q,
+    island,
+    ready_hint: str,
+    on_session=None,
 ) -> int:
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
@@ -67,14 +90,20 @@ async def connect_loop(
                     ws, shared, screen, hands, speaker, mic_q, args.model,
                     island=island, ready_hint=ready_hint,
                 )
-                runner = asyncio.create_task(session.run())
-                stopper = asyncio.create_task(shared.stop.wait())
-                done, pending = await asyncio.wait({runner, stopper}, return_when=asyncio.FIRST_COMPLETED)
-                for t in pending:
-                    t.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
-                if runner in done:
-                    runner.result()
+                if on_session is not None:
+                    on_session(session)
+                try:
+                    runner = asyncio.create_task(session.run())
+                    stopper = asyncio.create_task(shared.stop.wait())
+                    done, pending = await asyncio.wait({runner, stopper}, return_when=asyncio.FIRST_COMPLETED)
+                    for t in pending:
+                        t.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    if runner in done:
+                        runner.result()
+                finally:
+                    if on_session is not None:
+                        on_session(None)
         except Rotate as exc:
             say(f"reconnecting ({exc})")
             island.set_state("error", "Reconnecting…")
@@ -128,6 +157,17 @@ async def amain(args) -> int:
     screen = Screen()
     speaker = Speaker(enabled=not args.mute)
 
+    active_session: list[Session | None] = [None]
+
+    def cancel_current() -> None:
+        if getattr(speaker, "is_playing", False):
+            speaker.clear()
+        sess = active_session[0]
+        if sess is not None:
+            sess.cancel_current()
+        else:
+            island.set_state("listening", "Interrupted — listening")
+
     def toggle_mode() -> None:
         idx = MODE_ORDER.index(shared.mode) if shared.mode in MODE_ORDER else 0
         nxt = MODE_ORDER[(idx + 1) % len(MODE_ORDER)]
@@ -143,13 +183,13 @@ async def amain(args) -> int:
             island.set_state("paused", "Mic muted")
 
     def interrupt() -> None:
-        if getattr(speaker, "is_playing", False):
-            speaker.clear()
+        was_busy = getattr(speaker, "is_playing", False) or bool(getattr(active_session[0], "_acting", False))
+        cancel_current()
         shared.mode = "auto"
         shared.talking = True
         shared.vad_gate = True
         island.set_mode("auto")
-        island.set_state("listening", "Listening…")
+        island.set_state("listening", "Interrupted — listening" if was_busy else "Listening…")
 
     def toggle_pause() -> None:
         if getattr(speaker, "is_playing", False):
@@ -178,17 +218,27 @@ async def amain(args) -> int:
     def stop_all() -> None:
         if not shared.stop.is_set():
             say("island: stopping")
+            if getattr(speaker, "is_playing", False):
+                speaker.clear()
+            sess = active_session[0]
+            if sess is not None:
+                sess.cancel_current()
             loop.call_soon_threadsafe(shared.stop.set)
 
-    island = NoopIsland() if no_ui else DynamicIsland(
-        screen.rect,
-        on_toggle_mode=toggle_mode,
-        on_interrupt=interrupt,
-        on_stop=stop_all,
-        on_toggle_pause=toggle_pause,
-        on_toggle_headphones=toggle_headphones,
-        model_name=args.model,
-    )
+    island_kwargs: dict = {
+        "on_toggle_mode": toggle_mode,
+        "on_interrupt": interrupt,
+        "on_stop": stop_all,
+        "on_toggle_pause": toggle_pause,
+        "on_toggle_headphones": toggle_headphones,
+        "model_name": args.model,
+    }
+    island_params = inspect.signature(DynamicIsland.__init__).parameters
+    if "on_cancel" in island_params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in island_params.values()
+    ):
+        island_kwargs["on_cancel"] = cancel_current
+    island = NoopIsland() if no_ui else DynamicIsland(screen.rect, **island_kwargs)
     island.set_mode(shared.mode)
     island.set_headphones(shared.full_duplex)
     island.start()
@@ -205,14 +255,17 @@ async def amain(args) -> int:
         return 2
 
     mode_desc = "hold F9 to talk" if push_to_talk else "hands-free (just speak; F9 toggles mute)"
-    ready_hint = f"connected. {mode_desc}, F12 to stop."
+    ready_hint = f"connected. {mode_desc}, F12 or Ctrl+Alt+Q to stop."
     say(f"model: {args.model}   screen: {screen.rect[2]}x{screen.rect[3]}   "
         f"{'DRY RUN (nothing will be clicked)' if args.dry_run else 'LIVE: it will use your mouse and keyboard'}")
-    say(f"talking: {mode_desc}   stop: F12")
+    say(f"talking: {mode_desc}   stop: F12 or Ctrl+Alt+Q")
 
-    poller = asyncio.create_task(poll_keys(shared, speaker, island))
+    poller = asyncio.create_task(poll_keys(shared, speaker, island, on_cancel=cancel_current))
     try:
-        return await connect_loop(args, key, shared, screen, hands, speaker, mic_q, island, ready_hint)
+        return await connect_loop(
+            args, key, shared, screen, hands, speaker, mic_q, island, ready_hint,
+            on_session=lambda sess: active_session.__setitem__(0, sess),
+        )
     finally:
         shared.stop.set()
         poller.cancel()
