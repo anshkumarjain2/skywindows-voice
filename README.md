@@ -1,9 +1,21 @@
-# Wind (`windows-wind`)
+<div align="center">
+
+<img src="docs/wind-icon.png" width="96" height="96" alt="Wind icon" />
+
+<h1>Wind</h1>
 
 **Tell your Windows PC what to do. Watch it happen.**
-An open-source, hands-free voice-and-screen AI desktop agent for Windows with a 4-tier Apple-style **Dynamic Island** HUD, powered by the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
+An open-source, hands-free voice-and-screen AI desktop agent with a native Dynamic Island HUD.
+Windows 10/11 · Python 3.11+ · Gemini Live
 
-[Quick start](#quick-start) · [What it can do](#what-it-can-do) · [Dynamic Island & controls](#the-dynamic-island--controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Safety](#safety) · [Contributing](#development--contributing)
+[![CI](https://github.com/anshkumarjain2/skywindows-voice/actions/workflows/ci.yml/badge.svg)](https://github.com/anshkumarjain2/skywindows-voice/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org/downloads/)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](CONTRIBUTING.md)
+
+[Quick start](#quick-start) · [Features](#what-it-can-do) · [Dynamic Island](#the-dynamic-island--controls) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Safety](#safety) · [Contribute](#development--contributing)
+
+</div>
 
 **Wind** sees your screen, understands on-screen controls through Windows UI Automation, listens hands-free with echo-gating, and executes mouse, keyboard, and app actions in real time over a single persistent WebSocket connection.
 
@@ -14,7 +26,7 @@ An open-source, hands-free voice-and-screen AI desktop agent for Windows with a 
 ## What it can do
 
 ### Act in any app
-Clicks, double-clicks, drags, scrolls, types, and presses shortcuts across any Windows desktop app—including WinUI3 apps (like Windows 11 Paint), Electron/WebGL canvases (like Figma), browsers, and games—using hardware-level Win32 `SendInput` events and a `0–1000` resolution-independent coordinate grid.
+Clicks, double-clicks, drags, scrolls, types, and presses shortcuts across any Windows desktop app—including WinUI3 apps, Electron/WebGL workspaces, browsers, and productivity suites—using hardware-level Win32 `SendInput` events and a `0–1000` resolution-independent coordinate grid.
 
 ### Just talk
 Always-listening `AUTO` mode starts automatically with local voice activity detection (VAD), a pre-roll speech buffer, and speaker echo-gating—no wake word or key-holding required. Prefer push-to-talk? Pass `--push-to-talk` (`F9`). Using headphones? Pass `--headphones` for full-duplex barge-in.
@@ -63,10 +75,10 @@ windows-wind               # live desktop control (or: wind)
 ```
 
 Try saying:
-- *"Open Chrome and open my profile."*
-- *"Open Paint, draw a house with a roof, door, and windows, and color it."*
-- *"Open VS Code and create a FastAPI script."*
-- *"Play the next move on the board."*
+- *"Open Chrome, select my profile, and navigate to GitHub."*
+- *"Open VS Code and create a FastAPI endpoint."*
+- *"Summarize the selected text and paste it into Notepad."*
+- *"Organize my open windows and switch to Excel."*
 
 ---
 
@@ -160,7 +172,16 @@ ruff check .
 
 ## Built on
 
-[websockets](https://websockets.readthedocs.io/) · [mss](https://github.com/BoboTiG/python-mss) · [Pillow](https://python-pillow.org/) · [pyautogui](https://github.com/asweigart/pyautogui) · [sounddevice](https://python-sounddevice.readthedocs.io/)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Google Gemini](https://img.shields.io/badge/Gemini_Live-API-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/gemini-api/docs/live)
+[![Windows](https://img.shields.io/badge/Windows-Win32_%26_UIA-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://learn.microsoft.com/en-us/windows/win32/winauto/entry-uiauto-win32)
+[![websockets](https://img.shields.io/badge/websockets-14%2B-010101?style=for-the-badge&logo=socketdotio&logoColor=white)](https://websockets.readthedocs.io/)
+[![Pillow](https://img.shields.io/badge/Pillow-10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python-pillow.org/)
+[![mss](https://img.shields.io/badge/mss-Screen_Capture-2B5B84?style=for-the-badge&logo=python&logoColor=white)](https://github.com/BoboTiG/python-mss)
+[![PyAutoGUI](https://img.shields.io/badge/PyAutoGUI-Input-4B8BBE?style=for-the-badge&logo=python&logoColor=white)](https://github.com/asweigart/pyautogui)
+[![sounddevice](https://img.shields.io/badge/sounddevice-Audio_I%2FO-1F4E78?style=for-the-badge&logo=python&logoColor=white)](https://python-sounddevice.readthedocs.io/)
+[![pytest](https://img.shields.io/badge/pytest-Tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](https://docs.pytest.org/)
+[![Ruff](https://img.shields.io/badge/Ruff-Linter-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 
 ## Acknowledgments
 
