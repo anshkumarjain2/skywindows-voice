@@ -85,8 +85,8 @@ TOOLS = [
         "description": (
             "Press a key or key combination, joined with +. Examples: 'enter', 'tab', 'backspace', "
             "'ctrl+s', 'ctrl+l', 'ctrl+f', 'alt+tab', 'win', 'ctrl+shift+t', 'esc', 'pagedown'. "
-            "Use repeat (1-10) to press the same shortcut multiple times in one call (e.g. ctrl+t repeat=4). "
-            "Windows uses ctrl, not cmd."
+            "Use repeat (1-10) to press the same shortcut multiple times in ONE call (e.g. ctrl+t with repeat=4 "
+            "for 4 new tabs—do not call ctrl+t again afterward). Windows uses ctrl, not cmd."
         ),
         "parameters": {
             "type": "object",
@@ -118,7 +118,9 @@ TOOLS = [
         "name": "open_app",
         "description": (
             "Open any installed Windows app by name (notepad, calc, chrome, msedge, claude, phone link, "
-            "spotify, explorer) or open a website directly by its full http(s) URL (e.g. https://www.youtube.com)."
+            "spotify, explorer) or open a website directly by its full http(s) URL (e.g. https://www.youtube.com). "
+            "Call once per app/URL; to open multiple blank browser tabs, focus/open the browser once "
+            "then use hotkey('ctrl+t', repeat=N)."
         ),
         "parameters": {
             "type": "object",
@@ -176,6 +178,22 @@ TOOLS = [
             "type": "object",
             "properties": {"seconds": {"type": "number"}},
             "required": ["seconds"],
+        },
+    },
+    {
+        "name": "stop_action",
+        "description": (
+            "Immediately stop and acknowledge when the user says stop, cancel, abort, or never mind. "
+            "Performs no mouse or keyboard actions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "optional short reason for stopping (e.g. 'user said stop')",
+                },
+            },
         },
     },
 ]

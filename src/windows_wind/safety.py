@@ -11,6 +11,7 @@ HOTKEY_ALIASES = {
     "plus": "add", "minus": "subtract", "equal": "=", "equals": "=",
 }
 BLOCKED_KEYS = {"f9", "f12"}  # reserved for talk / stop so the model cannot press them
+BLOCKED_COMBOS = {frozenset({"ctrl", "alt", "q"})}  # reserved hard-stop shortcut
 DANGEROUS_COMBOS = {
     frozenset(c)
     for c in (

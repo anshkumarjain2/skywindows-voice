@@ -11,6 +11,7 @@ import time
 from .console import say
 from .safety import (
     APP_NAME_RE,
+    BLOCKED_COMBOS,
     BLOCKED_KEYS,
     DANGEROUS_COMBOS,
     HOTKEY_ALIASES,
@@ -246,24 +247,24 @@ class Hands:
         keys = self.parse_keys(str(a.get("keys", "")))
         if not keys or len(keys) > 4:
             return {"error": "give 1 to 4 keys joined with +"}
-        if BLOCKED_KEYS & set(keys):
+        if (BLOCKED_KEYS & set(keys)) or frozenset(keys) in BLOCKED_COMBOS:
             return {"error": "that key is reserved for the user"}
         if self.pg is not None:
             bad = [k for k in keys if k not in self.pg.KEYBOARD_KEYS]
             if bad:
                 return {"error": f"unknown key name(s): {', '.join(bad)}"}
-        repeat = min(max(int(a.get("repeat", 1)), 1), 10)
+        raw_repeat = a.get("repeat", 1)
+        repeat = min(max(int(1 if raw_repeat is None else raw_repeat), 1), 10)
         combo = "+".join(keys)
         if frozenset(keys) in DANGEROUS_COMBOS and not await self.confirm(f"press {combo}"):
             return {"error": "the user declined"}
         self._log(f"press {combo}" + (f" x{repeat}" if repeat > 1 else ""))
         if not self.dry_run:
-            def _press() -> None:
-                for i in range(repeat):
-                    self.pg.hotkey(*keys)
-                    if repeat > 1 and i + 1 < repeat:
-                        time.sleep(0.03)
-            await asyncio.to_thread(_press)
+            # Yield asynchronously between repeats so cancellation aborts immediately.
+            for i in range(repeat):
+                await asyncio.to_thread(self.pg.hotkey, *keys)
+                if i + 1 < repeat:
+                    await asyncio.sleep(0.02)
             if keys == ["win"]:
                 await asyncio.sleep(0.28)  # let Start Menu open before chained typing
         return OK
@@ -310,12 +311,14 @@ class Hands:
                 if not ok:
                     return {"error": launched}
             self._last_opened = (dedup_key, time.monotonic())
-            # Wait just until a new window appears or foreground changes (up to 1.2s).
-            for _ in range(12):
-                await asyncio.sleep(0.1)
+            # Wait just until foreground changes or a new window appears (up to 0.64s).
+            for _ in range(8):
+                await asyncio.sleep(0.08)
                 cur_fg = await asyncio.to_thread(get_foreground_window_title)
+                if cur_fg and cur_fg != before_fg:
+                    break
                 cur_hwnds = {w["hwnd"] for w in await asyncio.to_thread(list_open_windows, 30)}
-                if (cur_fg and cur_fg != before_fg) or (cur_hwnds - before_hwnds):
+                if cur_hwnds - before_hwnds:
                     break
             return {"result": "ok", "launched": launched}
         return OK
@@ -370,3 +373,8 @@ class Hands:
     async def _do_wait(self, a: dict) -> dict:
         await asyncio.sleep(min(max(float(a.get("seconds", 1)), 0.0), 5.0))
         return OK
+
+    async def _do_stop_action(self, a: dict) -> dict:
+        reason = str(a.get("reason") or "").strip()
+        self._log(f"stop action{f' ({reason})' if reason else ''}")
+        return {"result": "ok", "stopped": True}
