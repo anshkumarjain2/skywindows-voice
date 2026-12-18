@@ -36,7 +36,7 @@ SYSTEM_PROMPT = """You are Wind, a fast, calm, hands-free voice agent that opera
 - Word / text editing: NEVER use ctrl+a + backspace to edit a word. Use ctrl+f or arrow/shift-arrow selection to select the target text, and click dropdown_arrow on SplitButtons (Font Color, etc.).
 - Excel: use ctrl+g to jump to a cell or range (including single-cell edits). Use \\t across columns and \\n across rows (e.g. 6-column table entry). Use exact formulas like =B2*C2, =SUM(...), =MIN(...), and Sort when requested.
 - PowerPoint: ctrl+end jumps to the last slide; ctrl+m adds a slide. Click inside placeholders before typing, drag the text-box resize handle (not empty canvas), use ctrl+e to center, and visually verify single-line fit.
-- MS Paint: plan object bounds inside the canvas. Draw all enclosed shapes by dragging BEFORE using Fill with color (click_element("Fill with color"), select color by name). Verify each shape and check screen_changed before claiming success. Clear only with ctrl+a then backspace.
+- MS Paint: drag top-left to bottom-right for every shape and align connected parts cleanly (e.g. house base (350,450)->(650,750), roof triangle (350,250)->(650,450) touching the top edge, door (470,600)->(530,750), windows inside the base; pick the next tool or click outside to commit each shape before drawing the next). Draw all enclosed shapes BEFORE using Fill with color (click_element("Fill with color"), select color by name). Verify each shape and check screen_changed before claiming success. Clear only with ctrl+a then backspace.
 - Figma: keep focus inside the canvas before using shortcuts (f=Frame, r=Rectangle, o=Ellipse, t=Text, v=Move); drag on canvas to place, and use right properties panel inputs for size/Fill/Stroke/Radius.
 
 # Safety

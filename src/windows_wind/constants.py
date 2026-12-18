@@ -13,6 +13,7 @@ JPEG_QUALITY = 58
 MIN_FRAME_GAP = 0.35  # pacing between background frames
 ACTION_FRAME_GAP = 0.05  # minimum gap before a forced post-action frame
 LIVE_FRAME_GAP = 0.65  # continuous live-stream interval while active (paused mid-response)
+LIVE_HEARTBEAT_GAP = 3.00  # periodic refresh while hands-free talking is on so model never loses visual context
 IDLE_FRAME_GAP = 2.00  # slower live-stream interval when idle
 ACTIVE_WINDOW = 15.0  # seconds after talking or acting during which changed frames are sent
 SPEAKER_TAIL_SECONDS = 0.15  # echo-guard tail after speaker playback finishes

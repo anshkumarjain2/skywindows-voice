@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .audio import pcm_level
 from .console import say
-from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, LIVE_FRAME_GAP, MIC_RATE, MIN_FRAME_GAP
+from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, LIVE_FRAME_GAP, LIVE_HEARTBEAT_GAP, MIC_RATE, MIN_FRAME_GAP
 from .island import NoopIsland
 from .prompt import SYSTEM_PROMPT
 from .safety import HOTKEY_ALIASES
@@ -517,22 +517,28 @@ class Session:
 
     async def _video(self) -> None:
         await self.ready.wait()
+        last_heartbeat = time.monotonic()
         while True:
-            is_active = self._acting or time.monotonic() < self.shared.active_until
+            is_active = self._acting or self.shared.talking or time.monotonic() < self.shared.active_until
             if not is_active:
                 await self.frame_now.wait()
                 self.frame_now.clear()
                 await self._send_frame(force=False, bypass_gate=True)
+                last_heartbeat = time.monotonic()
                 continue
             try:
                 await asyncio.wait_for(self.frame_now.wait(), timeout=LIVE_FRAME_GAP)
                 self.frame_now.clear()
                 # Speech onset: send one paced frame so Gemini sees current focus/UI immediately.
                 await self._send_frame(force=False, bypass_gate=True)
+                last_heartbeat = time.monotonic()
             except asyncio.TimeoutError:
-                # Live stream during active window (change-gated, paused while Wind is responding/speaking).
+                # Continuous live stream (change-gated, with periodic heartbeat, paused while Wind is speaking/responding).
                 if not self._model_responding and not getattr(self.speaker, "is_playing", False):
-                    await self._send_frame(force=False, bypass_gate=False)
+                    now = time.monotonic()
+                    heartbeat_due = (now - last_heartbeat) >= LIVE_HEARTBEAT_GAP
+                    if await self._send_frame(force=False, bypass_gate=heartbeat_due):
+                        last_heartbeat = now
 
     # -- tool calls
     @staticmethod
