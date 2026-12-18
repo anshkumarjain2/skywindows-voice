@@ -48,12 +48,16 @@ class Screen:
             img = img.resize((round(img.width * scale), round(img.height * scale)), Image.BILINEAR)
         w, h = img.size
         d = ImageDraw.Draw(img, "RGBA")
-        # Subtle 0-1000 coordinate grid (at 200, 400, 600, 800) for accurate pointer targeting.
-        for val in (200, 400, 600, 800):
+        # Subtle 0-1000 coordinate grid (200/400/600/800 lines + 100/300/500/700/900 edge ticks) for accurate clicks.
+        for val in (100, 200, 300, 400, 500, 600, 700, 800, 900):
             gx = round(val / 1000 * (w - 1))
             gy = round(val / 1000 * (h - 1))
-            d.line([(gx, 0), (gx, h - 1)], fill=(0, 210, 255, 38), width=1)
-            d.line([(0, gy), (w - 1, gy)], fill=(0, 210, 255, 38), width=1)
+            if val % 200 == 0:
+                d.line([(gx, 0), (gx, h - 1)], fill=(0, 210, 255, 38), width=1)
+                d.line([(0, gy), (w - 1, gy)], fill=(0, 210, 255, 38), width=1)
+            else:
+                d.line([(gx, 0), (gx, 10)], fill=(0, 210, 255, 110), width=1)
+                d.line([(0, gy), (10, gy)], fill=(0, 210, 255, 110), width=1)
             d.rectangle((gx + 2, 2, gx + 25, 13), fill=(0, 0, 0, 120))
             d.text((gx + 4, 2), str(val), fill=(160, 240, 255, 220))
             d.rectangle((2, gy + 2, 25, gy + 13), fill=(0, 0, 0, 120))

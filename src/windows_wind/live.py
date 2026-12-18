@@ -142,11 +142,12 @@ class Session:
         self.frame_now = asyncio.Event()
         self.calls_q: asyncio.Queue = asyncio.Queue()
         self.cancelled: set[str] = set()
-        self.gate = ChangeGate(threshold=2.2)
+        self.gate = ChangeGate(threshold=0.8)
         self._send_lock = asyncio.Lock()
         self._frame_lock = asyncio.Lock()
         self._last_frame = 0.0
         self._acting = False
+        self._model_responding = False
         self._user_speaking = False
         self._turn_action_counts: dict[tuple[str, str], int] = {}
         self._turn_reset_done = False
@@ -229,13 +230,17 @@ class Session:
             self._server_content(content)
 
     def _server_content(self, sc: dict) -> None:
-        for part in (sc.get("modelTurn") or {}).get("parts") or []:
+        parts = (sc.get("modelTurn") or {}).get("parts") or []
+        if parts:
+            self._model_responding = True
+        for part in parts:
             inline = part.get("inlineData")
             if isinstance(inline, dict) and inline.get("data"):
                 pcm = base64.b64decode(inline["data"])
                 self.speaker.play(pcm)
                 self.island.set_state("speaking", self._said_out.strip(), level=pcm_level(pcm))
         if sc.get("interrupted"):
+            self._model_responding = False
             self.speaker.clear()
             self._flush_transcripts()
             self.island.set_state(self._idle_state())
@@ -249,9 +254,11 @@ class Session:
             self.island.set_state("listening", f"You: {self._said_in.strip()}")
         out_txt = (sc.get("outputTranscription") or {}).get("text", "")
         if out_txt:
+            self._model_responding = True
             self._said_out += out_txt
             self.island.set_state("speaking", self._said_out.strip())
         if sc.get("turnComplete"):
+            self._model_responding = False
             if self._said_in.strip() and not self._turn_reset_done:
                 self._turn_action_counts.clear()
             self._flush_transcripts()
@@ -454,8 +461,8 @@ class Session:
                 # Speech onset: send one paced frame so Gemini sees current focus/UI immediately.
                 await self._send_frame(force=False, bypass_gate=True)
             except asyncio.TimeoutError:
-                # Live stream during active window (change-gated, paused while Wind is speaking).
-                if not getattr(self.speaker, "is_playing", False):
+                # Live stream during active window (change-gated, paused while Wind is responding/speaking).
+                if not self._model_responding and not getattr(self.speaker, "is_playing", False):
                     await self._send_frame(force=False, bypass_gate=False)
 
     # -- tool calls
@@ -660,7 +667,7 @@ class Session:
 
         self.shared.touch()
         if not all_read_only and not self._cancel_requested:
-            await asyncio.sleep(0.14 if needs_settle else 0.04)
+            await asyncio.sleep(0.10 if needs_settle else 0.02)
             if not self._cancel_requested:
                 await self._send_frame(force=True)
 

@@ -27,6 +27,7 @@ SYSTEM_PROMPT = """You are Wind, a fast, calm, hands-free agent that operates th
 # App tips
 - Figma: focus the canvas first. Keys: f=Frame, r=Rectangle, o=Ellipse, t=Text, v=Move. Drag on the canvas to place; style in the right panel (Fill/Stroke/Radius).
 - Paint: select tools and colors by name with click_element (Rectangle, Triangle, Oval, Fill with color, Yellow, Green, Brown, Blue, Black, Red), not ribbon coordinates. Draw closed shapes before filling. Clear canvas: hotkey("ctrl+a") then hotkey("backspace").
+- Presentations (PowerPoint, Google Slides, Canva): use plan_task to outline the deck slide-by-slide. Use click_element for toolbar actions ("New Slide", "Layout", "Insert", "Text Box", "Design", "Present") or ctrl+m (new slide in PowerPoint); click inside title/body placeholders before calling type_text, verify each slide on screen, and call step_done before starting the next slide.
 - Excel: "\\t" = next column, "\\n" = next row, ctrl+g jumps to a range, ctrl+a then type_text or backspace clears.
 
 # Safety

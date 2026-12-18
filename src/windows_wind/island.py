@@ -190,6 +190,10 @@ class DynamicIsland:
     def set_state(self, state: str, subtitle: str = "", level: float | None = None) -> None:
         now = time.monotonic()
         with self._lock:
+            if self._state == "confirm" and self._confirm_cb is not None and state not in _STOPPED_STATES:
+                if level is not None:
+                    self._level = max(0.0, min(1.0, float(level)))
+                return
             prev = self._state
             self._state = state
             if state == "listening" and prev != "listening":
