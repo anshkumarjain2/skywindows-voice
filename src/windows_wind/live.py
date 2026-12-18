@@ -95,6 +95,8 @@ def _describe_calls(calls: list[dict]) -> str:
             parts.append(f"Key {args.get('keys', '')}")
         elif name == "click":
             parts.append("Click")
+        elif name == "move_mouse":
+            parts.append("Move mouse")
         elif name == "scroll":
             parts.append(f"Scroll {args.get('direction', '')}")
         elif name == "drag":
@@ -620,7 +622,12 @@ class Session:
             if sig:
                 count = self._turn_action_counts.get(sig, 0)
                 is_nav = name == "hotkey" and sig[1] in nav_keys
-                limit = 3 if is_nav else (2 if name == "scroll" else 1)
+                if is_nav or name == "click_element":
+                    limit = 3
+                elif name == "scroll":
+                    limit = 2
+                else:
+                    limit = 1
                 domain_hit = domain_sig is not None and self._turn_action_counts.get(domain_sig, 0) >= 1
                 if count >= limit or domain_hit:
                     responses.append({
@@ -634,13 +641,14 @@ class Session:
                     idx += 1
                     continue
             result = await self._exec_tool(cid, name, args)
-            if name == "drag" and isinstance(result, dict) and "error" not in result:
-                # Canvas drags mutate state, so allow re-selecting tools/shapes for multi-step drawing.
+            if name in {"drag", "step_done", "plan_task", "click_element", "open_app", "focus_window"} and isinstance(result, dict) and "error" not in result:
+                # UI transitions and plan steps advance screen state; allow subsequent actions without false duplicate blocks.
                 for k in [
                     k for k in self._turn_action_counts
-                    if k[0] == "click_element" or (k[0] == "hotkey" and len(k[1]) == 1)
+                    if k[0] in {"click_element", "click", "type_text"} or (k[0] == "hotkey" and len(k[1]) == 1)
                 ]:
-                    del self._turn_action_counts[k]
+                    if k != sig:
+                        del self._turn_action_counts[k]
             if sig and isinstance(result, dict) and "error" not in result:
                 seen_batch.add(sig)
                 self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1

@@ -46,14 +46,30 @@ class Screen:
         scale = min(1.0, MAX_FRAME_WIDTH / img.width)
         if scale < 1.0:
             img = img.resize((round(img.width * scale), round(img.height * scale)), Image.BILINEAR)
+        w, h = img.size
+        d = ImageDraw.Draw(img, "RGBA")
+        # Subtle 0-1000 coordinate grid (at 200, 400, 600, 800) for accurate pointer targeting.
+        for val in (200, 400, 600, 800):
+            gx = round(val / 1000 * (w - 1))
+            gy = round(val / 1000 * (h - 1))
+            d.line([(gx, 0), (gx, h - 1)], fill=(0, 210, 255, 38), width=1)
+            d.line([(0, gy), (w - 1, gy)], fill=(0, 210, 255, 38), width=1)
+            d.rectangle((gx + 2, 2, gx + 25, 13), fill=(0, 0, 0, 120))
+            d.text((gx + 4, 2), str(val), fill=(160, 240, 255, 220))
+            d.rectangle((2, gy + 2, 25, gy + 13), fill=(0, 0, 0, 120))
+            d.text((4, gy + 2), str(val), fill=(160, 240, 255, 220))
         cursor = cursor_fn() if cursor_fn else None
         if cursor:
-            # Screenshots have no mouse pointer, so draw one for the model.
+            # Screenshots have no mouse pointer, so draw a high-visibility crosshair for the model.
             cx = round((cursor[0] - left) * scale)
             cy = round((cursor[1] - top) * scale)
-            d = ImageDraw.Draw(img)
-            d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(255, 0, 0), width=2)
-            d.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=(255, 0, 0))
+            d.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), outline=(255, 255, 255, 230), width=2)
+            d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(255, 40, 40, 255), width=2)
+            d.line([(cx - 15, cy), (cx - 5, cy)], fill=(255, 40, 40, 255), width=2)
+            d.line([(cx + 5, cy), (cx + 15, cy)], fill=(255, 40, 40, 255), width=2)
+            d.line([(cx, cy - 15), (cx, cy - 5)], fill=(255, 40, 40, 255), width=2)
+            d.line([(cx, cy + 5), (cx, cy + 15)], fill=(255, 40, 40, 255), width=2)
+            d.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=(255, 40, 40, 255))
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
         return buf.getvalue(), img.convert("L").resize((64, 36), Image.NEAREST)

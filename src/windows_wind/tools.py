@@ -22,6 +22,21 @@ TOOLS = [
         },
     },
     {
+        "name": "move_mouse",
+        "description": (
+            "Move the mouse cursor to (x, y) on the 0-1000 grid without clicking. "
+            "Use to hover over menus/tooltips or verify aim with the red crosshair before clicking."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number", "description": "0-1000, left to right"},
+                "y": {"type": "number", "description": "0-1000, top to bottom"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
         "name": "click_element",
         "description": (
             "Find an interactive UI element (button, link, tab, file card, profile, menu item, input field) in the "

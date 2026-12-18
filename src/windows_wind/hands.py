@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from difflib import SequenceMatcher
 import os
 import re
 import sys
@@ -23,6 +24,7 @@ from .tools import TOOL_NAMES
 from .winapi import (
     close_window,
     focus_window,
+    get_cursor_pos,
     get_foreground_window_title,
     get_ui_elements,
     launch_app,
@@ -30,6 +32,7 @@ from .winapi import (
     maximize_window,
     send_mouse_click,
     send_mouse_drag,
+    send_mouse_move,
     send_unicode_text,
 )
 
@@ -60,10 +63,22 @@ class Hands:
         return self.pg
 
     def cursor(self):
+        if sys.platform == "win32" and not self.dry_run:
+            pos = get_cursor_pos()
+            if pos is not None:
+                return pos
         if self.pg is None:
             return None
         p = self.pg.position()
         return (p.x, p.y)
+
+    def _norm_cursor(self) -> list[int] | None:
+        pos = self.cursor()
+        if pos is None:
+            return None
+        nx = round((pos[0] - self.left) / max(self.width - 1, 1) * 1000)
+        ny = round((pos[1] - self.top) / max(self.height - 1, 1) * 1000)
+        return [min(max(nx, 0), 1000), min(max(ny, 0), 1000)]
 
     async def execute(self, name: str, args: dict) -> dict:
         if name not in TOOL_NAMES:
@@ -103,6 +118,20 @@ class Hands:
         self._log(f"click {button} x{clicks} at ({px}, {py})")
         if not self.dry_run:
             await asyncio.to_thread(self._click_sync, px, py, button, clicks)
+            return {"result": "ok", "cursor": self._norm_cursor()}
+        return OK
+
+    def _move_sync(self, px: int, py: int) -> None:
+        if sys.platform == "win32" and send_mouse_move(px, py):
+            return
+        self._ensure_pg().moveTo(px, py, duration=0.0)
+
+    async def _do_move_mouse(self, a: dict) -> dict:
+        px, py = self._px(a)
+        self._log(f"move mouse to ({px}, {py})")
+        if not self.dry_run:
+            await asyncio.to_thread(self._move_sync, px, py)
+            return {"result": "ok", "cursor": self._norm_cursor()}
         return OK
 
     async def _do_get_ui_elements(self, a: dict) -> dict:
@@ -128,7 +157,7 @@ class Hands:
             "input": {"Edit", "ComboBox"},
             "edit": {"Edit", "ComboBox"},
             "box": {"Edit", "ComboBox"},
-            "button": {"Button", "Hyperlink", "MenuItem", "TabItem"},
+            "button": {"Button", "SplitButton", "CheckBox", "RadioButton", "Hyperlink", "MenuItem", "TabItem", "ListItem"},
             "link": {"Hyperlink", "Button"},
             "tab": {"TabItem"},
         }
@@ -159,6 +188,16 @@ class Hands:
         # Preserve visual order within tiers so index=2 reliably picks the 2nd item on screen.
         candidates = exact or starts or contains or [e for _, e in sorted(fuzzy, key=lambda x: x[0])]
         if not candidates:
+            seq_matches: list[tuple[float, dict]] = []
+            for e in pool:
+                en = norm(str(e.get("name", "")))
+                if not en:
+                    continue
+                score = SequenceMatcher(None, qn, en).ratio()
+                if score >= 0.65:
+                    seq_matches.append((-score, e))
+            candidates = [e for _, e in sorted(seq_matches, key=lambda x: x[0])]
+        if not candidates:
             return None
         # When targeting an input-like label without explicit kind, prefer Edit/ComboBox over Buttons.
         if not wanted_roles and qn in {"search", "type a message", "message", "address", "url"}:
@@ -185,6 +224,10 @@ class Hands:
         els = await asyncio.to_thread(get_ui_elements, rect, 300, 1500, "")
         target = self.match_ui_element(els, name, index=index, kind=kind)
         if not target:
+            await asyncio.sleep(0.12)
+            els = await asyncio.to_thread(get_ui_elements, rect, 300, 1500, "")
+            target = self.match_ui_element(els, name, index=index, kind=kind)
+        if not target:
             return {"error": f"no UI element matching {name!r}", "available": els[:25]}
         click_target = dict(target)
         # Wide list/card rows often place the clickable title text toward the left rather than dead center.
@@ -203,6 +246,7 @@ class Hands:
         self._log(f"drag {button} ({sx}, {sy}) -> ({tx}, {ty})")
         if not self.dry_run:
             await asyncio.to_thread(self._drag_sync, sx, sy, tx, ty, button)
+            return {"result": "ok", "cursor": self._norm_cursor()}
         return OK
 
     def _drag_sync(self, sx: int, sy: int, tx: int, ty: int, button: str) -> None:

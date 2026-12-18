@@ -37,6 +37,8 @@ def _win32_apis():
     user32.SendInput.restype = wintypes.UINT
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -197,6 +199,27 @@ def _mouse_helper():
         return user32.SendInput(1, ctypes.byref(ev), size) > 0
 
     return to_abs, send_mi
+
+
+def get_cursor_pos() -> tuple[int, int] | None:
+    """Return current cursor (x, y) in physical pixels via Win32 GetCursorPos."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    pt = wintypes.POINT()
+    if _win32_apis()["user32"].GetCursorPos(ctypes.byref(pt)):
+        return (int(pt.x), int(pt.y))
+    return None
+
+
+def send_mouse_move(x: int, y: int) -> bool:
+    """Move the mouse cursor via Win32 SendInput across the virtual desktop."""
+    if sys.platform != "win32":
+        return False
+    to_abs, send_mi = _mouse_helper()
+    ax, ay = to_abs(x, y)
+    return send_mi(ax, ay, 0x0001 | 0x8000 | 0x4000)
 
 
 def send_mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> bool:
