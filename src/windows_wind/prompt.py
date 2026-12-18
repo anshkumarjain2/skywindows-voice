@@ -20,7 +20,8 @@ SYSTEM_PROMPT = """You are Wind, a fast, calm, hands-free agent that operates th
 - Apps and sites: open_app("<app name>") or open_app("<full URL>"), once.
 - YouTube search: open_app("https://www.youtube.com/results?search_query=<words+with+plus>") once, with no separate navigate/click/type.
 - Windows: maximize_window() (not win+up), close_window(title) (not alt+f4), list_windows / focus_window to switch apps.
-- Clicking: click_element(name, index=N); index=2 picks the second match. Leave kind empty (links, videos, buttons) unless targeting a text box (kind="input"). On a miss, call get_ui_elements(query) once.
+- Clicking: click_element(name, index=N); index=2 picks the second match. Leave kind empty (links, videos, buttons) unless targeting a text box (kind="input"). On a miss, call get_ui_elements(query) once. For SplitButtons/dropdowns (like Font Color), click its dropdown_arrow coordinates directly on the first try.
+- Editing text & cells: NEVER use ctrl+a + backspace to fix a single word or spreadsheet cell; use targeted selection or arrow/cell navigation.
 - Repeated keys: hotkey(key, repeat=N) once. Scrolling: scroll once with amount 12-20.
 - Chrome: if "Who's using Chrome?" is visible, click only the requested profile and wait for Chrome to open before anything else. For N new tabs, focus_window("Chrome") (or open_app("chrome") if closed), then hotkey("ctrl+t", repeat=N) once. Never add tabs any other way.
 

@@ -16,6 +16,8 @@ from .safety import (
     BLOCKED_COMBOS,
     BLOCKED_KEYS,
     DANGEROUS_COMBOS,
+    DESTRUCTIVE_ELEMENT_RE,
+    DOWNLOAD_URL_RE,
     HOTKEY_ALIASES,
     RISKY_APPS,
     URL_RE,
@@ -51,6 +53,8 @@ class Hands:
         self.pg = None
         self._exec_lock = asyncio.Lock()
         self._last_opened: tuple[str, float] = ("", 0.0)
+        self._select_all_at: float = 0.0
+        self._expected_window: str = ""
         if not dry_run and sys.platform == "win32":
             self._ensure_pg()
 
@@ -227,6 +231,11 @@ class Hands:
         clicks = min(max(int(a.get("clicks", 1)), 1), 2)
         index = min(max(int(a.get("index", 1)), 1), 20)
         kind = str(a.get("kind", "")).strip()
+        if DESTRUCTIVE_ELEMENT_RE.search(name) or (
+            "download" in name.lower() and "ask before download" in self.memory.facts_prompt().lower()
+        ):
+            if not await self.confirm(f"click {name}"):
+                return {"error": "the user declined"}
         self._log(f"click element {name!r}" + (f" ({kind})" if kind else "") + (f" #{index}" if index > 1 else ""))
         if self.dry_run:
             return OK
@@ -270,15 +279,32 @@ class Hands:
         time.sleep(0.03)
         self.pg.mouseUp(button=button)
 
+    @staticmethod
+    def unescape_text(text: str) -> str:
+        """Convert double-escaped control sequences (\\\\t, \\\\n, \\\\r) to real control chars."""
+        if ":\\" in text:
+            return text
+        return (
+            text.replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\r", "\n")
+            .replace("\\t", "\t")
+        )
+
+    def _ensure_expected_window_sync(self) -> None:
+        if sys.platform != "win32" or not self._expected_window:
+            return
+        fg = get_foreground_window_title()
+        if fg and self._expected_window.lower() not in fg.lower():
+            focus_window(self._expected_window)
+
     async def _do_type_text(self, a: dict) -> dict:
-        text = str(a.get("text", ""))[:2000]
-        if "\t" in text and "\\n" in text and ":\\" not in text:
-            text = text.replace("\\n", "\n")
+        text = self.unescape_text(str(a.get("text", ""))[:2000])
         enter = bool(a.get("press_enter", False))
         self._log(f"type {text[:60]!r}{' + Enter' if enter else ''}")
         if not self.dry_run:
+            await asyncio.to_thread(self._ensure_expected_window_sync)
             await asyncio.to_thread(self._type_sync, text, enter)
-            await asyncio.sleep(0.025)
         return OK
 
     def _type_sync(self, text: str, enter: bool) -> None:
@@ -326,8 +352,15 @@ class Hands:
         combo = "+".join(keys)
         if frozenset(keys) in DANGEROUS_COMBOS and not await self.confirm(f"press {combo}"):
             return {"error": "the user declined"}
+        if keys in (["backspace"], ["delete"]) and (time.monotonic() - self._select_all_at) < 5.0:
+            if not await self.confirm(f"clear all selected content ({combo})"):
+                return {"error": "the user declined"}
         self._log(f"press {combo}" + (f" x{repeat}" if repeat > 1 else ""))
+        if keys == ["ctrl", "a"]:
+            self._select_all_at = time.monotonic()
         if not self.dry_run:
+            if keys == ["ctrl", "a"]:
+                await asyncio.to_thread(self._ensure_expected_window_sync)
             # Yield asynchronously between repeats so cancellation aborts immediately.
             for i in range(repeat):
                 await asyncio.to_thread(self.pg.hotkey, *keys)
@@ -335,8 +368,6 @@ class Hands:
                     await asyncio.sleep(0.02)
             if keys == ["win"]:
                 await asyncio.sleep(0.28)  # let Start Menu open before chained typing
-            else:
-                await asyncio.sleep(0.02)
         return OK
 
     async def _do_scroll(self, a: dict) -> dict:
@@ -360,6 +391,8 @@ class Hands:
             return {"error": "use a short app name like 'notepad', or a full http(s) URL"}
         key = name.lower().removesuffix(".exe")
         if not is_url and key in RISKY_APPS and not await self.confirm(f"open {name}"):
+            return {"error": "the user declined"}
+        if is_url and DOWNLOAD_URL_RE.search(name) and not await self.confirm(f"download {name}"):
             return {"error": "the user declined"}
         dedup_key = name.lower().rstrip("/") if is_url else key
         now = time.monotonic()
@@ -391,6 +424,9 @@ class Hands:
                 if cur_hwnds - before_hwnds:
                     break
             cur_fg = await asyncio.to_thread(get_foreground_window_title)
+            if not is_url:
+                self._expected_window = key
+            self.memory.set_active_app(cur_fg or key)
             return {"result": "ok", "launched": launched, "active_window": cur_fg}
         return OK
 
@@ -405,8 +441,9 @@ class Hands:
         if not matched:
             open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
             return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
-        await asyncio.sleep(0.06)
+        self._expected_window = title
         fg = await asyncio.to_thread(get_foreground_window_title)
+        self.memory.set_active_app(fg or matched)
         return {"result": "ok", "focused": matched, "active_window": fg}
 
     async def _do_close_window(self, a: dict) -> dict:

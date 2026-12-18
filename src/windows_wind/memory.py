@@ -75,7 +75,10 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._facts: list[str] = []
         self._plan = TaskPlan()
+        self._active_app: str = ""
+        self._cached_prompt: str = ""
         self._load()
+        self._rebuild_cache_locked()
 
     def _load(self) -> None:
         try:
@@ -103,6 +106,30 @@ class MemoryStore:
         except Exception:
             pass
 
+    def _rebuild_cache_locked(self) -> None:
+        if not self._facts and not self._plan.is_active and not self._active_app:
+            self._cached_prompt = ""
+            return
+        lines: list[str] = []
+        if self._facts:
+            lines.append("Saved User Memory & Learned Rules (apply immediately):")
+            lines.extend(f"- {f}" for f in self._facts)
+        if self._active_app:
+            lines.append(f"Last Active App/Window: {self._active_app}")
+        if self._plan.is_active:
+            lines.append(f"Active Incomplete Task Plan ({self._plan.goal}) — DO NOT stop until all steps are [x]:")
+            for i, step in enumerate(self._plan.steps, start=1):
+                mark = "x" if i in self._plan.done else " "
+                lines.append(f"- [{mark}] {i}. {step}")
+        self._cached_prompt = "\n".join(lines)
+
+    def set_active_app(self, app_title: str) -> None:
+        clean = " ".join(app_title.strip().split())[:100]
+        with self._lock:
+            if clean != self._active_app:
+                self._active_app = clean
+                self._rebuild_cache_locked()
+
     def remember(self, fact: str) -> dict:
         clean = " ".join(fact.strip().split())[:200]
         if not clean:
@@ -113,23 +140,13 @@ class MemoryStore:
             if len(self._facts) > MAX_FACTS:
                 self._facts = self._facts[-MAX_FACTS:]
             self._save_locked()
+            self._rebuild_cache_locked()
             total = len(self._facts)
         return {"result": "ok", "saved": clean, "total_facts": total}
 
     def facts_prompt(self) -> str:
         with self._lock:
-            if not self._facts and not self._plan.is_active:
-                return ""
-            lines: list[str] = []
-            if self._facts:
-                lines.append("Saved User Memory:")
-                lines.extend(f"- {f}" for f in self._facts)
-            if self._plan.is_active:
-                lines.append(f"Active Incomplete Task Plan ({self._plan.goal}) — DO NOT stop until all steps are [x]:")
-                for i, step in enumerate(self._plan.steps, start=1):
-                    mark = "x" if i in self._plan.done else " "
-                    lines.append(f"- [{mark}] {i}. {step}")
-            return "\n".join(lines)
+            return self._cached_prompt
 
     def set_plan(self, goal: str, steps: list[str]) -> dict:
         clean_goal = " ".join(goal.strip().split())[:160]
@@ -139,6 +156,7 @@ class MemoryStore:
         with self._lock:
             self._plan = TaskPlan(goal=clean_goal, steps=clean_steps)
             self._save_locked()
+            self._rebuild_cache_locked()
             return self._plan.snapshot()
 
     def step_done(self, step_index: int, note: str = "") -> dict:
@@ -152,4 +170,5 @@ class MemoryStore:
             if snap["all_done"]:
                 self._plan = TaskPlan()
             self._save_locked()
+            self._rebuild_cache_locked()
             return snap

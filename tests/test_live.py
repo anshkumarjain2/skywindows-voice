@@ -528,3 +528,44 @@ def test_session_cancel_current_and_mid_batch_tool_cancellation():
         ("w2", {"error": "cancelled"}),
         ("c3", OK),
     ]
+
+
+def test_tts_deduplication_and_incomplete_fragment_check():
+    session, *_ = make_session([])
+    assert session._is_duplicate_tts("I've written the story for you.", now=10.0) is False
+    assert session._is_duplicate_tts("I've written the story for you!", now=12.0) is True
+    assert session._is_duplicate_tts("I've written the story for you.", now=15.0) is False  # expired >4s
+
+    assert Session._is_incomplete_fragment("Open.") is True
+    assert Session._is_incomplete_fragment("So, I'm") is True
+    assert Session._is_incomplete_fragment("Can you open") is True
+    assert Session._is_incomplete_fragment("Open Notepad and type hello") is False
+
+
+def test_click_element_retry_cap_and_cancel_drains_queue():
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [{"id": "1", "name": "click_element", "args": {"name": "Star"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "2", "name": "click_element", "args": {"name": "Star"}}]}}),
+        (0.05, {"toolCall": {"functionCalls": [{"id": "3", "name": "click_element", "args": {"name": "Star"}}]}}),
+    ]
+    session, ws, *_ = make_session(script)
+
+    async def scenario():
+        runner = asyncio.create_task(session.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws.sent if "toolResponse" in m) >= 3, timeout=3.0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    assert resps[0]["response"] == OK
+    assert resps[1]["response"] == OK
+    assert "retry cap (2) reached" in resps[2]["response"]["error"]
+
+    # cancel_current drains queued tool batches immediately.
+    session.calls_q.put_nowait([{"id": "q1", "name": "click", "args": {"x": 10, "y": 10}}])
+    session.cancel_current()
+    assert session.calls_q.empty()

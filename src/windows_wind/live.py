@@ -153,6 +153,8 @@ class Session:
         self._turn_reset_done = False
         self._said_in = ""
         self._said_out = ""
+        self._recent_tts: dict[str, float] = {}
+        self._recent_actions: dict[tuple[str, str], tuple[float, object]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._active_tool_task: asyncio.Task | None = None
         self._active_exec_task: asyncio.Task | None = None
@@ -256,6 +258,10 @@ class Session:
         if out_txt:
             self._model_responding = True
             self._said_out += out_txt
+            norm_so_far = self._norm_tts(self._said_out)
+            now = time.monotonic()
+            if len(norm_so_far) >= 16 and (now - self._recent_tts.get(norm_so_far, 0.0)) <= 4.0:
+                self.speaker.clear()
             self.island.set_state("speaking", self._said_out.strip())
         if sc.get("turnComplete"):
             self._model_responding = False
@@ -265,11 +271,43 @@ class Session:
             self._turn_reset_done = False
             self.island.set_state(self._idle_state())
 
+    @staticmethod
+    def _norm_tts(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+    def _is_duplicate_tts(self, text: str, now: float | None = None) -> bool:
+        """Return True if an identical/near-identical confirmation was spoken within 4 seconds."""
+        key = self._norm_tts(text)
+        if len(key) < 8:
+            return False
+        ts = time.monotonic() if now is None else now
+        expired = [k for k, t in self._recent_tts.items() if ts - t > 4.0]
+        for k in expired:
+            del self._recent_tts[k]
+        if key in self._recent_tts:
+            return True
+        self._recent_tts[key] = ts
+        return False
+
+    @staticmethod
+    def _is_incomplete_fragment(text: str) -> bool:
+        """Fast O(1) check for 1-2 word incomplete trailing fragments."""
+        clean = re.sub(r"[^a-z0-9' ]+", "", text.lower()).strip()
+        if not clean:
+            return False
+        words = clean.split()
+        if len(words) <= 2 and clean in {
+            "open", "so i'm", "can you", "please", "uh", "um", "hey", "wind", "and", "the",
+        }:
+            return True
+        return len(words) <= 3 and clean in {"can you open", "please open", "i want to"}
+
     def _flush_transcripts(self) -> None:
         if self._said_in.strip():
             say(f"you:    {self._said_in.strip()}")
-        if self._said_out.strip():
-            say(f"gemini: {self._said_out.strip()}")
+        out = self._said_out.strip()
+        if out and not self._is_duplicate_tts(out):
+            say(f"gemini: {out}")
         self._said_in = self._said_out = ""
         self._turn_reset_done = False
 
@@ -282,6 +320,11 @@ class Session:
         )
         if has_pending:
             self._cancel_requested = True
+        while not self.calls_q.empty():
+            try:
+                self.calls_q.get_nowait()
+            except asyncio.QueueEmpty:
+                break
         task = self._active_tool_task
         if task is not None and not task.done():
             if self._loop is not None and self._loop.is_running():
@@ -482,7 +525,7 @@ class Session:
     def _action_signature(name: str, args: dict) -> tuple[str, str] | None:
         if name not in {
             "open_app", "focus_window", "close_window", "maximize_window",
-            "click_element", "hotkey", "type_text", "click", "scroll",
+            "click_element", "hotkey", "type_text", "click", "scroll", "drag",
         }:
             return None
         if not isinstance(args, dict):
@@ -495,6 +538,15 @@ class Session:
             except (TypeError, ValueError):
                 return (name, json.dumps(args, sort_keys=True, default=str))
             return (name, f"{bx}:{by}:{str(args.get('button', 'left')).lower()}:{clicks}")
+        if name == "drag":
+            try:
+                fx = round(float(args.get("from_x", 0)) / 20.0)
+                fy = round(float(args.get("from_y", 0)) / 20.0)
+                tx = round(float(args.get("to_x", 0)) / 20.0)
+                ty = round(float(args.get("to_y", 0)) / 20.0)
+            except (TypeError, ValueError):
+                return (name, json.dumps(args, sort_keys=True, default=str))
+            return (name, f"{fx}:{fy}:{tx}:{ty}:{str(args.get('button', 'left')).lower()}")
         if name == "scroll":
             return (name, str(args.get("direction", "down")).lower())
         if name == "type_text":
@@ -551,10 +603,21 @@ class Session:
     ) -> None:
         read_only_tools = {"get_ui_elements", "list_windows", "stop_action", "plan_task", "step_done", "remember"}
         nav_keys = {"tab", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
-        ui_settle_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click"}
-        needs_settle = False
+        state_change_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click", "drag"}
+        needs_visual_poll = False
         all_read_only = bool(calls)
         seen_batch: set[tuple[str, str]] = set()
+        if self._said_in.strip() and self._is_incomplete_fragment(self._said_in):
+            for idx, fc in enumerate(calls):
+                if fc.get("name") != "stop_action":
+                    responses.append({
+                        "id": str(fc.get("id", "")),
+                        "name": fc.get("name", ""),
+                        "response": {"error": "user speech fragment incomplete; ask briefly what to open or do"},
+                    })
+                    handled_indices.add(idx)
+            if len(handled_indices) == len(calls):
+                return
         idx = 0
         while idx < len(calls):
             fc = calls[idx]
@@ -563,13 +626,13 @@ class Session:
             sig = self._action_signature(name, args)
             if name not in read_only_tools:
                 all_read_only = False
-            if name in ui_settle_tools or (
+            if name in state_change_tools or (
                 name == "type_text" and isinstance(args, dict) and args.get("press_enter")
             ) or (
                 name == "hotkey" and sig is not None
                 and any(k in sig[1] for k in ("enter", "ctrl+t", "ctrl+w", "win", "alt+tab"))
             ):
-                needs_settle = True
+                needs_visual_poll = True
             if cid in self.cancelled or self._cancel_requested:
                 responses.append({"id": cid, "name": name, "response": {"error": "cancelled"}})
                 handled_indices.add(idx)
@@ -629,20 +692,31 @@ class Session:
             if sig:
                 count = self._turn_action_counts.get(sig, 0)
                 is_nav = name == "hotkey" and sig[1] in nav_keys
-                if is_nav or name == "click_element":
+                if is_nav:
                     limit = 3
-                elif name == "scroll":
+                elif name in {"scroll", "click_element"}:
                     limit = 2
                 else:
                     limit = 1
                 domain_hit = domain_sig is not None and self._turn_action_counts.get(domain_sig, 0) >= 1
-                if count >= limit or domain_hit:
+                recent = self._recent_actions.get(sig)
+                cooldown_hit = (
+                    name in {"click", "drag", "type_text", "click_element"}
+                    and recent is not None
+                    and (time.monotonic() - recent[0]) < 2.0
+                    and recent[1] is self.gate.last
+                    and self.gate.last is not None
+                )
+                if count >= limit or domain_hit or cooldown_hit:
+                    err_msg = (
+                        "retry cap (2) reached for this target: switch strategy (use hotkey, get_ui_elements, or ask user)"
+                        if name == "click_element" and count >= limit
+                        else "duplicate action blocked: already ran for this command; verify screen or try another method"
+                    )
                     responses.append({
                         "id": cid,
                         "name": name,
-                        "response": {
-                            "error": "duplicate action blocked: already ran for this command; verify screen or try another method"
-                        },
+                        "response": {"error": err_msg},
                     })
                     handled_indices.add(idx)
                     idx += 1
@@ -659,6 +733,7 @@ class Session:
             if sig and isinstance(result, dict) and "error" not in result:
                 seen_batch.add(sig)
                 self._turn_action_counts[sig] = self._turn_action_counts.get(sig, 0) + 1
+                self._recent_actions[sig] = (time.monotonic(), self.gate.last)
                 if domain_sig is not None:
                     self._turn_action_counts[domain_sig] = self._turn_action_counts.get(domain_sig, 0) + 1
             responses.append({"id": cid, "name": name, "response": result})
@@ -667,8 +742,18 @@ class Session:
 
         self.shared.touch()
         if not all_read_only and not self._cancel_requested:
-            await asyncio.sleep(0.10 if needs_settle else 0.02)
-            if not self._cancel_requested:
+            if needs_visual_poll:
+                # Adaptive poll: return immediately when the screen diffs, capped at 250ms.
+                for _ in range(5):
+                    if self._cancel_requested:
+                        break
+                    if await self._send_frame(force=False, bypass_gate=False):
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    if not self._cancel_requested:
+                        await self._send_frame(force=True)
+            else:
                 await self._send_frame(force=True)
 
     async def _tools(self) -> None:

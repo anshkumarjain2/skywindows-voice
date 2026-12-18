@@ -942,7 +942,12 @@ def get_ui_elements(
                 if key in seen:
                     continue
                 seen.add(key)
-                results.append({"name": name[:100], "type": kind, "x": gx, "y": gy, "w": gw, "h": gh})
+                item = {"name": name[:100], "type": kind, "x": gx, "y": gy, "w": gw, "h": gh}
+                if kind == "SplitButton" or (
+                    gw >= 12 and any(tok in name.lower() for tok in ("color", "dropdown", "more"))
+                ):
+                    item["dropdown_arrow"] = [min(1000, gx + max(1, gw // 2 - 4)), gy]
+                results.append(item)
                 if len(results) >= item_cap:
                     break
             finally:

@@ -163,3 +163,30 @@ def test_open_app_rejects_anything_that_could_smuggle_a_command():
         "a;b", "", "http://x y", 'x"y', "-flag", "a|b", "calc\nnotepad",
     ):
         assert "error" in run(h.execute("open_app", {"name": bad})), repr(bad)
+
+
+def test_unescape_text_converts_double_escaped_tabs_and_newlines():
+    assert Hands.unescape_text("1300\\t450\\t160\\n200\\t300") == "1300\t450\t160\n200\t300"
+    assert Hands.unescape_text("a\\r\\nb\\rc") == "a\nb\nc"
+    # Preserve Windows file paths intact.
+    assert Hands.unescape_text("C:\\new\\test.txt") == "C:\\new\\test.txt"
+
+
+def test_destructive_confirmation_gates_and_normal_bypass():
+    # Normal actions bypass confirmation with zero prompts.
+    h, confirm = dry(answer=False)
+    assert run(h.execute("hotkey", {"keys": "ctrl+s"})) == OK
+    assert run(h.execute("click_element", {"name": "Save"})) == OK
+    assert run(h.execute("open_app", {"name": "https://example.com/docs"})) == OK
+    assert confirm.asked == []
+
+    # ctrl+a followed by backspace asks confirmation.
+    assert run(h.execute("hotkey", {"keys": "ctrl+a"})) == OK
+    assert run(h.execute("hotkey", {"keys": "backspace"})) == {"error": "the user declined"}
+    assert confirm.asked == ["clear all selected content (backspace)"]
+
+    # Destructive click_element and installer/archive downloads ask confirmation.
+    h2, confirm2 = dry(answer=False)
+    assert run(h2.execute("click_element", {"name": "Delete this repository"})) == {"error": "the user declined"}
+    assert run(h2.execute("open_app", {"name": "https://example.com/app-setup.exe"})) == {"error": "the user declined"}
+    assert len(confirm2.asked) == 2
