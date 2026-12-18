@@ -210,11 +210,19 @@ def test_excel_formula_tab_unescaping_and_unc_preservation():
     orig_platform = sys.platform
     orig_send = hands_mod.send_unicode_text
     orig_fg = hands_mod.get_foreground_window_title
+    orig_info = hands_mod.get_foreground_window_info
+    orig_pv = Hands._check_protected_view_sync
     hands_mod.send_unicode_text = lambda text: sent.append(text) or True
     hands_mod.get_foreground_window_title = lambda: "Book1 - Excel"
+    hands_mod.get_foreground_window_info = lambda: {
+        "hwnd": 10, "pid": 4242, "title": "Book1 - Excel",
+        "process_name": "EXCEL.EXE", "class_name": "XLMAIN", "focus_class": "EXCEL7",
+    }
+    Hands._check_protected_view_sync = lambda self: None
     try:
         h = Hands(RECT, True, Confirm(False))
         h.dry_run = False
+        h._own_pids = {9999}
         h.pg = types.SimpleNamespace(press=lambda k: None)
         h._expected_window = "excel"
         sys.platform = "win32"
@@ -226,6 +234,8 @@ def test_excel_formula_tab_unescaping_and_unc_preservation():
         sys.platform = orig_platform
         hands_mod.send_unicode_text = orig_send
         hands_mod.get_foreground_window_title = orig_fg
+        hands_mod.get_foreground_window_info = orig_info
+        Hands._check_protected_view_sync = orig_pv
 
 
 def test_split_button_dropdown_arrow_and_matching():
