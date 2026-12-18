@@ -89,15 +89,20 @@ class MemoryStore:
                 return
             if isinstance(data.get("facts"), list):
                 self._facts = [str(f).strip() for f in data["facts"] if str(f).strip()][:MAX_FACTS]
+            if isinstance(data.get("active_app"), str):
+                self._active_app = " ".join(data["active_app"].split())[:100]
             self._plan = TaskPlan.from_dict(data.get("active_plan"))
         except Exception:
             self._facts = []
+            self._active_app = ""
             self._plan = TaskPlan()
 
     def _save_locked(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload: dict = {"facts": self._facts}
+            if self._active_app:
+                payload["active_app"] = self._active_app
             if self._plan.is_active:
                 payload["active_plan"] = self._plan.to_dict()
             tmp = self.path.with_suffix(".tmp")
@@ -124,10 +129,13 @@ class MemoryStore:
         self._cached_prompt = "\n".join(lines)
 
     def set_active_app(self, app_title: str) -> None:
-        clean = " ".join(app_title.strip().split())[:100]
+        clean = " ".join((app_title or "").strip().split())[:100]
+        if not clean:
+            return
         with self._lock:
             if clean != self._active_app:
                 self._active_app = clean
+                self._save_locked()
                 self._rebuild_cache_locked()
 
     def remember(self, fact: str) -> dict:

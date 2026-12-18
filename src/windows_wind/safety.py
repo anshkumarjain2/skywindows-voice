@@ -34,3 +34,4 @@ DOWNLOAD_URL_RE = re.compile(
     r"\.(exe|msi|zip|rar|7z|tar\.gz|iso|dmg|pkg|bat|ps1)(\?.*)?$",
     re.IGNORECASE,
 )
+DOWNLOAD_ELEMENT_RE = re.compile(r"\bdownload\b", re.IGNORECASE)

@@ -17,6 +17,7 @@ from .safety import (
     BLOCKED_KEYS,
     DANGEROUS_COMBOS,
     DESTRUCTIVE_ELEMENT_RE,
+    DOWNLOAD_ELEMENT_RE,
     DOWNLOAD_URL_RE,
     HOTKEY_ALIASES,
     RISKY_APPS,
@@ -39,6 +40,14 @@ from .winapi import (
 )
 
 OK = {"result": "ok"}
+
+_WINDOW_TITLE_ALIASES = {
+    "winword": "word",
+    "powerpnt": "powerpoint",
+    "mspaint": "paint",
+    "msedge": "edge",
+    "soffice": "libreoffice",
+}
 
 
 class Hands:
@@ -117,14 +126,16 @@ class Hands:
     def _click_sync(self, px: int, py: int, button: str, clicks: int) -> None:
         if sys.platform == "win32" and send_mouse_click(px, py, button, clicks):
             return
-        self.pg.click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
+        self._ensure_pg().click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
 
     async def _do_click(self, a: dict) -> dict:
         px, py = self._px(a)
-        button = str(a.get("button", "left")).lower()
+        raw_btn = a.get("button")
+        button = str("left" if raw_btn is None else raw_btn).strip().lower() or "left"
         if button not in {"left", "right", "middle"}:
             return {"error": "button must be left, right or middle"}
-        clicks = min(max(int(a.get("clicks", 1)), 1), 3)
+        raw_clicks = a.get("clicks")
+        clicks = min(max(int(1 if raw_clicks is None else raw_clicks), 1), 3)
         self._log(f"click {button} x{clicks} at ({px}, {py})")
         if not self.dry_run:
             await asyncio.to_thread(self._click_sync, px, py, button, clicks)
@@ -225,17 +236,23 @@ class Hands:
         name = str(a.get("name", "")).strip()
         if not name:
             return {"error": "element name is required"}
-        button = str(a.get("button", "left")).lower()
+        raw_btn = a.get("button")
+        button = str("left" if raw_btn is None else raw_btn).strip().lower() or "left"
         if button not in {"left", "right"}:
             return {"error": "button must be left or right"}
-        clicks = min(max(int(a.get("clicks", 1)), 1), 2)
-        index = min(max(int(a.get("index", 1)), 1), 20)
-        kind = str(a.get("kind", "")).strip()
+        raw_clicks = a.get("clicks")
+        clicks = min(max(int(1 if raw_clicks is None else raw_clicks), 1), 2)
+        raw_idx = a.get("index")
+        index = min(max(int(1 if raw_idx is None else raw_idx), 1), 20)
+        kind = str(a.get("kind") or "").strip()
+        is_download_btn = bool(DOWNLOAD_ELEMENT_RE.search(name)) and "downloads" not in name.lower()
         if DESTRUCTIVE_ELEMENT_RE.search(name) or (
-            "download" in name.lower() and "ask before download" in self.memory.facts_prompt().lower()
+            is_download_btn and "ask before download" in self.memory.facts_prompt().lower()
         ):
-            if not await self.confirm(f"click {name}"):
-                return {"error": "the user declined"}
+            fg = "" if self.dry_run else await asyncio.to_thread(get_foreground_window_title)
+            if DESTRUCTIVE_ELEMENT_RE.search(name) or "file explorer" not in fg.lower():
+                if not await self.confirm(f"click {name}"):
+                    return {"error": "the user declined"}
         self._log(f"click element {name!r}" + (f" ({kind})" if kind else "") + (f" #{index}" if index > 1 else ""))
         if self.dry_run:
             return OK
@@ -260,7 +277,8 @@ class Hands:
     async def _do_drag(self, a: dict) -> dict:
         sx, sy = self._px(a, "from_x", "from_y")
         tx, ty = self._px(a, "to_x", "to_y")
-        button = str(a.get("button", "left")).lower()
+        raw_btn = a.get("button")
+        button = str("left" if raw_btn is None else raw_btn).strip().lower() or "left"
         if button not in {"left", "right"}:
             return {"error": "button must be left or right"}
         self._log(f"drag {button} ({sx}, {sy}) -> ({tx}, {ty})")
@@ -282,7 +300,7 @@ class Hands:
     @staticmethod
     def unescape_text(text: str) -> str:
         """Convert double-escaped control sequences (\\\\t, \\\\n, \\\\r) to real control chars."""
-        if ":\\" in text:
+        if ":\\" in text or text.startswith("\\\\"):
             return text
         return (
             text.replace("\\r\\n", "\n")
@@ -295,7 +313,7 @@ class Hands:
         if sys.platform != "win32" or not self._expected_window:
             return
         fg = get_foreground_window_title()
-        if fg and self._expected_window.lower() not in fg.lower():
+        if self._expected_window.lower() not in fg.lower():
             focus_window(self._expected_window)
 
     async def _do_type_text(self, a: dict) -> dict:
@@ -352,7 +370,7 @@ class Hands:
         combo = "+".join(keys)
         if frozenset(keys) in DANGEROUS_COMBOS and not await self.confirm(f"press {combo}"):
             return {"error": "the user declined"}
-        if keys in (["backspace"], ["delete"]) and (time.monotonic() - self._select_all_at) < 5.0:
+        elif keys in (["backspace"], ["delete"]) and (time.monotonic() - self._select_all_at) < 5.0:
             if not await self.confirm(f"clear all selected content ({combo})"):
                 return {"error": "the user declined"}
         self._log(f"press {combo}" + (f" x{repeat}" if repeat > 1 else ""))
@@ -424,9 +442,9 @@ class Hands:
                 if cur_hwnds - before_hwnds:
                     break
             cur_fg = await asyncio.to_thread(get_foreground_window_title)
-            if not is_url:
-                self._expected_window = key
-            self.memory.set_active_app(cur_fg or key)
+            expected = "" if is_url else _WINDOW_TITLE_ALIASES.get(key, key)
+            self._expected_window = expected
+            self.memory.set_active_app(cur_fg or expected or key)
             return {"result": "ok", "launched": launched, "active_window": cur_fg}
         return OK
 
@@ -457,6 +475,8 @@ class Hands:
         if not closed:
             open_titles = [w["title"] for w in await asyncio.to_thread(list_open_windows, 10)]
             return {"error": f"no open window matching {title!r}", "open_windows": open_titles}
+        if self._expected_window and self._expected_window.lower() in closed.lower():
+            self._expected_window = ""
         return {"result": "ok", "closed": closed}
 
     async def _do_maximize_window(self, a: dict) -> dict:

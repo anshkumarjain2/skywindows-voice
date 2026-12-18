@@ -190,3 +190,77 @@ def test_destructive_confirmation_gates_and_normal_bypass():
     assert run(h2.execute("click_element", {"name": "Delete this repository"})) == {"error": "the user declined"}
     assert run(h2.execute("open_app", {"name": "https://example.com/app-setup.exe"})) == {"error": "the user declined"}
     assert len(confirm2.asked) == 2
+
+    # Harmless "Downloads" folder click must NOT trigger download confirmation even with memory rule.
+    h2.memory.remember("Ask before downloading anything")
+    assert run(h2.execute("click_element", {"name": "Downloads"})) == OK
+    assert len(confirm2.asked) == 2
+
+
+def test_excel_formula_tab_unescaping_and_unc_preservation():
+    import windows_wind.hands as hands_mod
+
+    raw = "Item\\tQty\\tTotal\\nApple\\t2\\t=B2*C2\\n=SUM(C2:C2)\\t=MIN(F2:F6)"
+    expected = "Item\tQty\tTotal\nApple\t2\t=B2*C2\n=SUM(C2:C2)\t=MIN(F2:F6)"
+    assert Hands.unescape_text(raw) == expected
+    assert Hands.unescape_text("\\\\server\\share\\new_tab.xlsx") == "\\\\server\\share\\new_tab.xlsx"
+
+    sent: list[str] = []
+    orig_send = hands_mod.send_unicode_text
+    orig_fg = hands_mod.get_foreground_window_title
+    hands_mod.send_unicode_text = lambda text: sent.append(text) or True
+    hands_mod.get_foreground_window_title = lambda: "Book1 - Excel"
+    try:
+        h = Hands(RECT, False, Confirm(False))
+        h.pg = types.SimpleNamespace(press=lambda k: None)
+        h._expected_window = "excel"
+        assert run(h.execute("type_text", {"text": raw, "press_enter": True})) == OK
+        assert sent == [expected]
+    finally:
+        hands_mod.send_unicode_text = orig_send
+        hands_mod.get_foreground_window_title = orig_fg
+
+
+def test_split_button_dropdown_arrow_and_matching():
+    from windows_wind.winapi import _UIA_CONTROL_TYPES
+
+    assert _UIA_CONTROL_TYPES[50031] == "SplitButton"
+    els = [
+        {"name": "Font Color", "type": "SplitButton", "x": 410, "y": 92, "w": 30, "h": 22, "dropdown_arrow": [421, 92]},
+        {"name": "Bold", "type": "Button", "x": 300, "y": 92, "w": 20, "h": 22},
+    ]
+    matched = Hands.match_ui_element(els, "Font Color", kind="button")
+    assert matched is not None
+    assert matched["type"] == "SplitButton"
+    assert matched["dropdown_arrow"] == [421, 92]
+
+
+def test_word_excel_focus_switching_and_aliases():
+    import windows_wind.hands as hands_mod
+
+    assert hands_mod._WINDOW_TITLE_ALIASES["winword"] == "word"
+    assert hands_mod._WINDOW_TITLE_ALIASES["powerpnt"] == "powerpoint"
+
+    focused: list[str] = []
+    fg_title = {"value": "Google Chrome"}
+    orig_fg = hands_mod.get_foreground_window_title
+    orig_focus = hands_mod.focus_window
+    hands_mod.get_foreground_window_title = lambda: fg_title["value"]
+    hands_mod.focus_window = lambda title: focused.append(title) or title
+    try:
+        h, _ = dry()
+        h._expected_window = "excel"
+        h._ensure_expected_window_sync()
+        assert focused == ["excel"]
+
+        fg_title["value"] = ""
+        h._expected_window = "word"
+        h._ensure_expected_window_sync()
+        assert focused == ["excel", "word"]
+
+        fg_title["value"] = "Document1 - Microsoft Word"
+        h._ensure_expected_window_sync()
+        assert focused == ["excel", "word"]
+    finally:
+        hands_mod.get_foreground_window_title = orig_fg
+        hands_mod.focus_window = orig_focus

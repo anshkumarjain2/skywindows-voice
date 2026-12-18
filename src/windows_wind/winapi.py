@@ -645,6 +645,7 @@ _UIA_CONTROL_TYPES = {
     50019: "TabItem",
     50024: "TreeItem",
     50029: "DataItem",
+    50031: "SplitButton",
 }
 
 _MAX_UIA_SCAN = 450

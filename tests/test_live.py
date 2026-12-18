@@ -563,9 +563,142 @@ def test_click_element_retry_cap_and_cancel_drains_queue():
     resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
     assert resps[0]["response"] == OK
     assert resps[1]["response"] == OK
-    assert "retry cap (2) reached" in resps[2]["response"]["error"]
+    assert "retry cap (2)" in resps[2]["response"]["error"]
 
     # cancel_current drains queued tool batches immediately.
     session.calls_q.put_nowait([{"id": "q1", "name": "click", "args": {"x": 10, "y": 10}}])
     session.cancel_current()
     assert session.calls_q.empty()
+
+
+def test_cycle_detector_and_declined_action_aborts_batch():
+    session, *_ = make_session([])
+    # Simulate a 3-step cycle with unchanged screen state.
+    cyc = [
+        ("click_element", "fill::1:left:1"),
+        ("click_element", "blue::1:left:1"),
+        ("click", "43:35:left:1"),
+    ]
+    for sig in cyc * 2:
+        session._turn_history.append((sig, session.gate.last))
+    assert session._detect_cycle(cyc[0]) is True
+
+    # Declined action aborts remaining batch calls and blocks retry in the same turn.
+    declined_script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [
+            {"id": "1", "name": "hotkey", "args": {"keys": "win+r"}},
+            {"id": "2", "name": "type_text", "args": {"text": "cmd", "press_enter": True}},
+        ]}}),
+        (0.06, {"toolCall": {"functionCalls": [
+            {"id": "3", "name": "hotkey", "args": {"keys": "win+r"}},
+        ]}}),
+    ]
+    ws = FakeWS(declined_script)
+    hands = Hands((0, 0, 1920, 1080), True, Confirm(False))
+    s = Session(ws, Shared(), FakeScreen(), hands, FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+
+    async def scenario():
+        runner = asyncio.create_task(s.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws.sent if "toolResponse" in m) >= 2, timeout=3.0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    resps = [m["toolResponse"]["functionResponses"] for m in ws.sent if "toolResponse" in m]
+    assert resps[0][0]["response"] == {"error": "the user declined"}
+    assert "aborted: user declined" in resps[0][1]["response"]["error"]
+    assert "aborted: user previously declined" in resps[1][0]["response"]["error"]
+
+
+def test_idle_reconnect_preserves_memory_rules_app_and_plan():
+    import tempfile
+    from pathlib import Path
+    from windows_wind.memory import MemoryStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mem_path = Path(tmp) / "memory.json"
+        mem = MemoryStore(path=mem_path)
+        mem.remember("Always save files to wind_done")
+        mem.set_active_app("Book1 - Microsoft Excel")
+        mem.set_plan("Flight Comparison", ["Search flights", "Enter 6 columns"])
+
+        # Reload from disk to verify persistence across sessions/reconnects.
+        reloaded = MemoryStore(path=mem_path)
+        prompt_text = reloaded.facts_prompt()
+        assert "Always save files to wind_done" in prompt_text
+        assert "Book1 - Microsoft Excel" in prompt_text
+        assert "Flight Comparison" in prompt_text
+
+        # Simulate GoAway -> Rotate -> new Session using the same memory & handle.
+        ws1 = FakeWS([
+            (0.0, {"setupComplete": {}}),
+            (0.05, {"sessionResumptionUpdate": {"newHandle": "HANDLE-MEM", "resumable": True}}),
+            (0.05, {"goAway": {"timeLeft": "20s"}}),
+        ])
+        shared = Shared()
+        hands = Hands((0, 0, 1920, 1080), True, Confirm(False), memory=reloaded)
+        s1 = Session(ws1, shared, FakeScreen(), hands, FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+        try:
+            run(s1.run(), timeout=5)
+        except Rotate:
+            pass
+        assert shared.handle == "HANDLE-MEM"
+
+        ws2 = FakeWS([(0.0, {"setupComplete": {}})])
+        s2 = Session(ws2, shared, FakeScreen(), hands, FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+        try:
+            run(asyncio.wait_for(s2.run(), 0.2))
+        except asyncio.TimeoutError:
+            pass
+        setup2 = ws2.sent[0]["setup"]
+        assert setup2["sessionResumption"] == {"handle": "HANDLE-MEM"}
+        sys_text = setup2["systemInstruction"]["parts"][0]["text"]
+        assert "Always save files to wind_done" in sys_text
+        assert "Book1 - Microsoft Excel" in sys_text
+        assert "Flight Comparison" in sys_text
+
+
+def test_cycle_detector_with_pil_image_and_multistep_workflows():
+    from PIL import Image
+
+    session, *_ = make_session([])
+    session.gate.last = Image.new("L", (64, 36), 50)
+    # Must not raise TypeError: unhashable type: 'Image'
+    assert session._detect_cycle(("click", "10:10:left:1")) is False
+
+    # Multi-row Excel typing (type_text + tab) and multi-slide PPT (ctrl+m + type_text)
+    # must not be falsely blocked by cycle detector or circuit breaker.
+    script = [
+        (0.0, {"setupComplete": {}}),
+        (0.03, {"toolCall": {"functionCalls": [
+            {"id": "e1", "name": "type_text", "args": {"text": "Row1", "press_enter": False}},
+            {"id": "e2", "name": "hotkey", "args": {"keys": "tab"}},
+            {"id": "e3", "name": "type_text", "args": {"text": "100", "press_enter": True}},
+            {"id": "e4", "name": "type_text", "args": {"text": "Row2", "press_enter": False}},
+            {"id": "e5", "name": "hotkey", "args": {"keys": "tab"}},
+            {"id": "e6", "name": "type_text", "args": {"text": "200", "press_enter": True}},
+        ]}}),
+        (0.05, {"toolCall": {"functionCalls": [
+            {"id": "p1", "name": "hotkey", "args": {"keys": "ctrl+m"}},
+            {"id": "p2", "name": "type_text", "args": {"text": "Slide 2", "press_enter": True}},
+            {"id": "p3", "name": "hotkey", "args": {"keys": "ctrl+m"}},
+            {"id": "p4", "name": "type_text", "args": {"text": "Slide 3", "press_enter": True}},
+        ]}}),
+    ]
+    ws = FakeWS(script)
+    s = Session(ws, Shared(), FakeScreen(), Hands((0, 0, 1920, 1080), True, Confirm(False)), FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+
+    async def scenario():
+        runner = asyncio.create_task(s.run())
+        try:
+            await _wait_for(lambda: sum(1 for m in ws.sent if "toolResponse" in m) >= 2, timeout=3.0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run(scenario(), timeout=5)
+    resps = [m["toolResponse"]["functionResponses"] for m in ws.sent if "toolResponse" in m]
+    assert all(r["response"] == OK for batch in resps for r in batch)
