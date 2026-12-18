@@ -218,7 +218,9 @@ def test_excel_formula_tab_unescaping_and_unc_preservation():
         h.pg = types.SimpleNamespace(press=lambda k: None)
         h._expected_window = "excel"
         sys.platform = "win32"
-        assert run(h.execute("type_text", {"text": raw, "press_enter": True})) == OK
+        res = run(h.execute("type_text", {"text": raw, "press_enter": True}))
+        assert res["ok"] is True and res["action"] == "type_text"
+        assert res["foreground_window"] == "Book1 - Excel"
         assert sent == [expected]
     finally:
         sys.platform = orig_platform
@@ -273,3 +275,112 @@ def test_word_excel_focus_switching_and_aliases():
         sys.platform = orig_platform
         hands_mod.get_foreground_window_title = orig_fg
         hands_mod.focus_window = orig_focus
+
+
+def test_self_terminal_and_desktop_focus_blocking(tmp_path):
+    import sys
+    import windows_wind.hands as hands_mod
+
+    orig_platform = sys.platform
+    orig_info = hands_mod.get_foreground_window_info
+    try:
+        sys.platform = "win32"
+        h = Hands(RECT, True, Confirm(False))
+        h.dry_run = False
+        h._own_pids = {9999}
+
+        # Self-terminal focused: must block typing/hotkeys.
+        hands_mod.get_foreground_window_info = lambda: {
+            "hwnd": 1, "pid": 9999, "title": "Windows PowerShell",
+            "process_name": "powershell.exe", "class_name": "ConsoleWindowClass", "focus_class": "",
+        }
+        res = run(h.execute("type_text", {"text": "hello"}))
+        assert res["ok"] is False and res["error"] == "self_terminal_focused"
+
+        # Desktop focused without Edit control: must block F2/typing.
+        hands_mod.get_foreground_window_info = lambda: {
+            "hwnd": 2, "pid": 1234, "title": "Program Manager",
+            "process_name": "explorer.exe", "class_name": "Progman", "focus_class": "SysListView32",
+        }
+        res2 = run(h.execute("hotkey", {"keys": "f2"}))
+        assert res2["ok"] is False and res2["error"] == "desktop_focused_use_rename_path"
+
+        # Native OS tools work deterministically (create -> list -> rename).
+        h_os = Hands(RECT, True, Confirm(False))
+        h_os.dry_run = False
+        folder = tmp_path / "wind_a"
+        assert run(h_os.execute("create_folder", {"path": str(folder)}))["ok"] is True
+        assert folder.is_dir()
+        listed = run(h_os.execute("list_directory", {"path": str(tmp_path)}))
+        assert any(e["name"] == "wind_a" and e["is_dir"] for e in listed["entries"])
+        renamed = run(h_os.execute("rename_path", {"src": str(folder), "dst": "wind_b"}))
+        assert renamed["ok"] is True and (tmp_path / "wind_b").is_dir()
+    finally:
+        sys.platform = orig_platform
+        hands_mod.get_foreground_window_info = orig_info
+
+
+def test_long_type_text_no_truncation_and_window_close_guard(tmp_path):
+    import sys
+    import windows_wind.hands as hands_mod
+
+    long_text = "A" * 120
+    captured: list[str] = []
+    orig_platform = sys.platform
+    orig_send = hands_mod.send_unicode_text
+    orig_set_cb = hands_mod.set_clipboard_text
+    orig_get_cb = hands_mod.get_clipboard_info
+    orig_fg = hands_mod.get_foreground_window_title
+    orig_info = hands_mod.get_foreground_window_info
+    orig_els = hands_mod.get_ui_elements
+    orig_pv = Hands._check_protected_view_sync
+
+    hands_mod.send_unicode_text = lambda text: captured.append(text) or True
+    hands_mod.set_clipboard_text = lambda text: captured.append(text) or True
+    hands_mod.get_clipboard_info = lambda: {"format": "empty", "preview": ""}
+    hands_mod.get_foreground_window_title = lambda: "Document - Word"
+    hands_mod.get_foreground_window_info = lambda: {
+        "hwnd": 10, "pid": 4242, "title": "Document - Word",
+        "process_name": "WINWORD.EXE", "class_name": "OpusApp", "focus_class": "_WwG",
+    }
+    Hands._check_protected_view_sync = lambda self: None
+    try:
+        h = Hands(RECT, True, Confirm(False))
+        h.dry_run = False
+        h._own_pids = {9999}
+        h.pg = types.SimpleNamespace(hotkey=lambda *k: None, press=lambda k: None)
+        sys.platform = "win32"
+        res = run(h.execute("type_text", {"text": long_text}))
+        assert res["ok"] is True and res["length"] == 120
+        assert captured[0] == long_text and len(captured[0]) == 120
+
+        # Window Close Protection blocks click_element("Close") from hitting title-bar [X].
+        hands_mod.get_ui_elements = lambda *a, **kw: [
+            {"name": "Close", "type": "Button", "x": 985, "y": 20, "w": 30, "h": 24},
+        ]
+        res_close = run(h.execute("click_element", {"name": "Close"}))
+        assert res_close["ok"] is False and res_close["error"] == "window_close_blocked"
+
+        # Clipboard info reporting + native document/note creation work cleanly.
+        assert run(h.execute("get_clipboard_info", {}))["format"] == "empty"
+        hands_mod.get_clipboard_info = lambda: {"format": "image", "preview": "<bitmap image on clipboard>"}
+        assert run(h.execute("get_clipboard_info", {}))["format"] == "image"
+        hands_mod.get_clipboard_info = lambda: {"format": "text", "preview": "hello"}
+        assert run(h.execute("get_clipboard_info", {}))["format"] == "text"
+
+        # Native pptx / docx builders produce valid zip archives.
+        from windows_wind.docs_tools import build_docx, build_pptx
+        import zipfile
+
+        docx_p = build_docx(tmp_path / "test.docx", "Hello World")
+        pptx_p = build_pptx(tmp_path / "test.pptx", [{"title": "Intro", "bullets": ["One", "Two"]}])
+        assert zipfile.is_zipfile(docx_p) and zipfile.is_zipfile(pptx_p)
+    finally:
+        sys.platform = orig_platform
+        hands_mod.send_unicode_text = orig_send
+        hands_mod.set_clipboard_text = orig_set_cb
+        hands_mod.get_clipboard_info = orig_get_cb
+        hands_mod.get_foreground_window_title = orig_fg
+        hands_mod.get_foreground_window_info = orig_info
+        hands_mod.get_ui_elements = orig_els
+        Hands._check_protected_view_sync = orig_pv

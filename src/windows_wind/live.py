@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime
 import json
 import os
 import re
@@ -42,18 +43,29 @@ class Shared:
     active_until: float = 0.0
     handle: str | None = None  # session-resumption handle
     stop: asyncio.Event = field(default_factory=asyncio.Event)
+    recent_turns: deque[str] = field(default_factory=lambda: deque(maxlen=4))
+    approval: object | None = None
 
     def touch(self, seconds: float = ACTIVE_WINDOW) -> None:
         self.active_until = max(self.active_until, time.monotonic() + seconds)
 
 
-def build_setup(model: str, handle: str | None, memory_text: str = "") -> dict:
+def local_date_line(now: datetime | None = None) -> str:
+    """Return machine-local current date, day-of-week, and timezone string."""
+    dt = now if now is not None else datetime.now().astimezone()
+    return f"Current Local Date: {dt.strftime('%A, %B %d, %Y (%Z)')}"
+
+
+def build_setup(model: str, handle: str | None, memory_text: str = "", now: datetime | None = None) -> dict:
     gen_cfg: dict = {"responseModalities": ["AUDIO"]}
     lower_model = model.lower()
     if "gemini-4" in lower_model or "gemini-3" in lower_model:
         thinking = os.getenv("GEMINI_THINKING_LEVEL", "MINIMAL").strip().upper() or "MINIMAL"
         gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking}
-    sys_prompt = SYSTEM_PROMPT if not memory_text else f"{SYSTEM_PROMPT}\n\n{memory_text}"
+    date_ctx = local_date_line(now)
+    sys_prompt = f"{SYSTEM_PROMPT}\n\n{date_ctx}"
+    if memory_text:
+        sys_prompt = f"{sys_prompt}\n\n{memory_text}"
     return {
         "setup": {
             "model": model if model.startswith("models/") else f"models/{model}",
@@ -111,6 +123,30 @@ def _describe_calls(calls: list[dict]) -> str:
             parts.append("Step done")
         elif name == "remember":
             parts.append("Remembering")
+        elif name == "create_folder":
+            parts.append("Create folder")
+        elif name == "rename_path":
+            parts.append("Rename")
+        elif name == "list_directory":
+            parts.append("List folder")
+        elif name == "get_system_status":
+            parts.append("System status")
+        elif name == "zoom_region":
+            parts.append("Zoom")
+        elif name == "fetch_and_copy_image":
+            parts.append("Copy image")
+        elif name == "download_image":
+            parts.append("Download image")
+        elif name == "set_clipboard_text":
+            parts.append("Set clipboard")
+        elif name == "get_clipboard_info":
+            parts.append("Check clipboard")
+        elif name == "create_powerpoint":
+            parts.append("Create PPT")
+        elif name == "create_word_doc":
+            parts.append("Create Doc")
+        elif name == "write_note":
+            parts.append("Write note")
         else:
             parts.append(name.replace("_", " ").title())
     return " · ".join(parts)
@@ -140,6 +176,7 @@ class Session:
         self.ready_hint = ready_hint
         self.ready = asyncio.Event()
         self.frame_now = asyncio.Event()
+        self.cancel_event = asyncio.Event()
         self.calls_q: asyncio.Queue = asyncio.Queue()
         self.cancelled: set[str] = set()
         self.gate = ChangeGate(threshold=0.8)
@@ -148,11 +185,17 @@ class Session:
         self._send_lock = asyncio.Lock()
         self._frame_lock = asyncio.Lock()
         self._last_frame = 0.0
+        self._last_date = datetime.now().astimezone().date()
+        self._plan_continue_count = 0
+        self._plan_continue_task: asyncio.Task | None = None
+        self._tools_ran_in_turn: int = 0
+        self._promise_nudge_count: int = 0
         self._acting = False
         self._model_responding = False
         self._user_speaking = False
         self._turn_action_counts: dict[tuple[str, str], int] = {}
         self._turn_history: list[tuple[tuple[str, str], object]] = []
+        self._last_4_calls: deque[dict] = deque(maxlen=4)
         self._coord_attempts: dict[tuple[str, str], int] = {}
         self._denied_this_turn: set[tuple[str, str]] = set()
         self._tts_replies_in_turn: int = 0
@@ -178,6 +221,9 @@ class Session:
         self._loop = asyncio.get_running_loop()
         self.island.set_state("connecting")
         mem = self.hands.memory.facts_prompt() if hasattr(self.hands, "memory") else ""
+        if not self.shared.handle and self.shared.recent_turns:
+            summary = "Recent Conversation Summary:\n" + "\n".join(self.shared.recent_turns)
+            mem = f"{mem}\n\n{summary}".strip() if mem else summary
         await self._send(build_setup(self.model, self.shared.handle, memory_text=mem))
         tasks = [asyncio.create_task(c) for c in (self._recv(), self._mic(), self._video(), self._tools())]
         try:
@@ -255,6 +301,24 @@ class Session:
         in_txt = (sc.get("inputTranscription") or {}).get("text", "")
         if in_txt:
             self._said_in += in_txt
+            norm_in = self._norm_tts(self._said_in)
+            approval = getattr(self.shared, "approval", None)
+            if approval is not None and getattr(approval, "is_pending", False):
+                words = set(norm_in.split())
+                if words & {"yes", "confirm", "allow", "proceed", "approve", "ok", "okay"}:
+                    approval.resolve(True)
+                    self._said_in = ""
+                    return
+                if words & {"no", "cancel", "deny", "stop", "abort", "dont"}:
+                    approval.resolve(False)
+                    self.cancel_current()
+                    self._said_in = ""
+                    return
+            elif self._is_stop_or_correction_intent(norm_in):
+                self.cancel_current()
+                return
+            if self.cancel_event.is_set() and len(norm_in.split()) >= 2:
+                self._reset_turn_state()
             if not self._turn_reset_done and len(self._said_in.strip()) >= 3:
                 self._reset_turn_state()
                 self._turn_reset_done = True
@@ -274,13 +338,106 @@ class Session:
             self.island.set_state("speaking", self._said_out.strip())
         if sc.get("turnComplete"):
             self._model_responding = False
+            if not self._acting:
+                self.cancel_event.clear()
             if self._said_in.strip() and not self._turn_reset_done:
                 self._reset_turn_state()
+            out_snapshot = self._said_out.strip()
             self._flush_transcripts()
             self._turn_reset_done = False
             self.island.set_state(self._idle_state())
+            if not self._maybe_nudge_promise(out_snapshot):
+                self._schedule_plan_continuation()
+
+    @staticmethod
+    def _is_stop_or_correction_intent(norm_text: str) -> bool:
+        """Only trigger cancellation on explicit stop/correction intent, never unrelated chatter."""
+        if not norm_text:
+            return False
+        explicit = {
+            "stop", "cancel", "abort", "wait", "wrong", "stop working",
+            "dont do anything", "wind stop", "wind cancel", "never mind",
+        }
+        return norm_text in explicit or norm_text.startswith(("no do ", "wait no ", "wind stop", "stop "))
+
+    @staticmethod
+    def _build_continuation_message(done_n: int, total_n: int, next_step: str) -> dict:
+        text = (
+            f"Plan active: step {done_n + 1}/{total_n} still pending "
+            f"({next_step}). Execute the next step now without pausing."
+        )
+        return {"clientContent": {"turns": [{"role": "user", "parts": [{"text": text}]}], "turnComplete": True}}
+
+    def _maybe_nudge_promise(self, out_text: str) -> bool:
+        """If the model promised to act without calling any tool, nudge it once to execute."""
+        if (
+            self._tools_ran_in_turn > 0
+            or self._promise_nudge_count >= 1
+            or self._acting
+            or not self.calls_q.empty()
+            or self.cancel_event.is_set()
+            or self._loop is None
+            or not self._loop.is_running()
+        ):
+            return False
+        low = self._norm_tts(out_text)
+        promise_starts = (
+            "i will ", "i ll ", "let me ", "opening ", "creating ", "drawing ",
+            "searching ", "clicking ", "typing ", "starting ", "i am going to ",
+        )
+        if not low.startswith(promise_starts):
+            return False
+        self._promise_nudge_count += 1
+        self._loop.create_task(self._send({
+            "clientContent": {
+                "turns": [{"role": "user", "parts": [{"text": "Execute the tool call now."}]}],
+                "turnComplete": True,
+            }
+        }))
+        return True
+
+    def _schedule_plan_continuation(self) -> None:
+        if (
+            self._cancel_requested
+            or self.cancel_event.is_set()
+            or self._acting
+            or self._model_responding
+            or not self.calls_q.empty()
+            or self._plan_continue_count >= 15
+        ):
+            return
+        mem = getattr(self.hands, "memory", None)
+        if mem is None or not hasattr(mem, "active_plan_progress"):
+            return
+        progress = mem.active_plan_progress()
+        if progress is None or self._loop is None or not self._loop.is_running():
+            return
+        if self._plan_continue_task is not None and not self._plan_continue_task.done():
+            return
+        done_n, total_n, next_step = progress
+        self._plan_continue_count += 1
+        self._plan_continue_task = self._loop.create_task(self._send_plan_continuation(done_n, total_n, next_step))
+
+    async def _send_plan_continuation(self, done_n: int, total_n: int, next_step: str) -> None:
+        if self._cancel_requested or self.cancel_event.is_set():
+            return
+        today = datetime.now().astimezone().date()
+        if today != self._last_date:
+            self._last_date = today
+            await self._send({"clientContent": {
+                "turns": [{"role": "user", "parts": [{"text": local_date_line()}]}],
+                "turnComplete": False,
+            }})
+        await self._send_frame(force=True)
+        if self._cancel_requested or self.cancel_event.is_set():
+            return
+        await self._send(self._build_continuation_message(done_n, total_n, next_step))
 
     def _reset_turn_state(self) -> None:
+        self.cancel_event.clear()
+        self._plan_continue_count = 0
+        self._tools_ran_in_turn = 0
+        self._promise_nudge_count = 0
         self._turn_action_counts.clear()
         self._turn_history.clear()
         self._coord_attempts.clear()
@@ -320,19 +477,25 @@ class Session:
         return len(words) <= 3 and clean in {"can you open", "please open", "i want to"}
 
     def _flush_transcripts(self) -> None:
-        if self._said_in.strip():
-            say(f"you:    {self._said_in.strip()}")
+        in_clean = self._said_in.strip()
+        if in_clean:
+            say(f"you:    {in_clean}")
+            self.shared.recent_turns.append(f"- User: {in_clean[:140]}")
         out = self._said_out.strip()
         if out:
             if not self._is_duplicate_tts(out) and self._tts_replies_in_turn == 0:
                 say(f"gemini: {out}")
+                self.shared.recent_turns.append(f"- Wind: {out[:140]}")
                 self._tts_replies_in_turn += 1
         self._said_in = self._said_out = ""
         self._turn_reset_done = False
 
     def cancel_current(self) -> None:
-        """Immediately stop speaker output and cancel any in-flight or queued tool calls."""
+        """Immediately stop speaker output, signal cancel_event, and flush queued tool calls."""
         self.speaker.clear()
+        self.cancel_event.set()
+        if self._plan_continue_task is not None and not self._plan_continue_task.done():
+            self._plan_continue_task.cancel()
         task = self._active_tool_task
         if task is not None and not task.done():
             self._cancel_requested = True
@@ -502,13 +665,7 @@ class Session:
             elif not changed:
                 return False
             if prev_last is not None and changed:
-                self._screen_epoch += 1
-                self._coord_attempts.clear()
-                for k in [
-                    k for k in self._turn_action_counts
-                    if k[0] in {"click_element", "click", "type_text", "drag", "scroll", "hotkey"}
-                ]:
-                    del self._turn_action_counts[k]
+                self._on_screen_changed()
             await self._send({"realtimeInput": {
                 "video": {"data": base64.b64encode(jpeg).decode(), "mimeType": "image/jpeg"}
             }})
@@ -630,6 +787,49 @@ class Session:
             if self._active_call_id == cid:
                 self._active_call_id = None
 
+    def _on_screen_changed(self) -> None:
+        self._screen_epoch += 1
+        self._coord_attempts.clear()
+        for k in [
+            k for k in self._turn_action_counts
+            if k[0] in {"click_element", "click", "type_text", "drag", "scroll", "hotkey"}
+        ]:
+            del self._turn_action_counts[k]
+
+    def _call_matches_target(self, prev: dict, name: str, args: dict) -> bool:
+        if prev.get("name") != name:
+            return False
+        pargs = prev.get("args") or {}
+        if name == "click":
+            try:
+                w = max(getattr(self.hands, "width", 1920), 1)
+                h = max(getattr(self.hands, "height", 1080), 1)
+                px1 = float(pargs.get("x", 0)) / 1000 * w
+                py1 = float(pargs.get("y", 0)) / 1000 * h
+                px2 = float(args.get("x", 0)) / 1000 * w
+                py2 = float(args.get("y", 0)) / 1000 * h
+                return ((px1 - px2) ** 2 + (py1 - py2) ** 2) ** 0.5 <= 25.0
+            except (TypeError, ValueError):
+                return pargs == args
+        return self._action_signature(name, pargs) == self._action_signature(name, args)
+
+    def _is_stuck_loop(self, name: str, args: dict) -> bool:
+        if name not in {"click", "click_element", "drag", "type_text", "hotkey"}:
+            return False
+        noop_hits = sum(
+            1
+            for entry in self._last_4_calls
+            if not entry.get("screen_changed", True) and self._call_matches_target(entry, name, args)
+        )
+        return noop_hits >= 2
+
+    def _record_call(self, name: str, args: dict, screen_changed: bool) -> None:
+        self._last_4_calls.append({
+            "name": name,
+            "args": dict(args) if isinstance(args, dict) else {},
+            "screen_changed": bool(screen_changed),
+        })
+
     def _screen_token(self) -> object:
         """Return a hashable token representing current screen/batch progress."""
         if self.gate.last is None:
@@ -655,7 +855,12 @@ class Session:
     async def _run_tool_batch(
         self, calls: list[dict], responses: list[dict], handled_indices: set[int]
     ) -> None:
-        read_only_tools = {"get_ui_elements", "list_windows", "stop_action", "plan_task", "step_done", "remember"}
+        read_only_tools = {
+            "get_ui_elements", "list_windows", "stop_action", "plan_task", "step_done", "remember",
+            "create_folder", "rename_path", "list_directory", "get_system_status", "zoom_region",
+            "fetch_and_copy_image", "download_image", "set_clipboard_text", "get_clipboard_info",
+            "create_powerpoint", "create_word_doc", "write_note",
+        }
         nav_keys = {"tab", "enter", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "space"}
         advance_hotkeys = nav_keys | {"ctrl+m", "ctrl+v", "escape"}
         state_change_tools = {"open_app", "focus_window", "close_window", "maximize_window", "click_element", "click", "drag"}
@@ -688,7 +893,7 @@ class Session:
                 and any(k in sig[1] for k in ("enter", "ctrl+t", "ctrl+w", "win", "alt+tab"))
             ):
                 needs_visual_poll = True
-            if cid in self.cancelled or self._cancel_requested:
+            if cid in self.cancelled or self._cancel_requested or self.cancel_event.is_set():
                 responses.append({"id": cid, "name": name, "response": {"error": "cancelled"}})
                 handled_indices.add(idx)
                 idx += 1
@@ -776,6 +981,22 @@ class Session:
                     and self._coord_attempts.get(sig, 0) >= 2
                 )
                 cycle_hit = self._detect_cycle(sig)
+                if self._is_stuck_loop(name, args):
+                    responses.append({
+                        "id": cid,
+                        "name": name,
+                        "response": {
+                            "ok": False,
+                            "error": "stuck_loop_detected",
+                            "hint": (
+                                "Previous attempts had no effect. Change strategy "
+                                "(e.g., type without Enter and click the dropdown suggestion, or use UIA/OS tool)."
+                            ),
+                        },
+                    })
+                    handled_indices.add(idx)
+                    idx += 1
+                    continue
                 if count >= limit or domain_hit or cooldown_hit or coord_hit or cycle_hit:
                     err_msg = (
                         "retry cap (2) or cycle reached for this target: switch strategy (use hotkey, get_ui_elements, or ask user)"
@@ -791,6 +1012,13 @@ class Session:
                     idx += 1
                     continue
             result = await self._exec_tool(cid, name, args)
+            self._tools_ran_in_turn += 1
+            if isinstance(result, dict) and "_zoom_jpeg" in result:
+                zoom_bytes = result.pop("_zoom_jpeg")
+                if zoom_bytes:
+                    await self._send({"realtimeInput": {
+                        "video": {"data": base64.b64encode(zoom_bytes).decode(), "mimeType": "image/jpeg"}
+                    }})
             if isinstance(result, dict) and result.get("error") == "the user declined":
                 if sig:
                     self._denied_this_turn.add(sig)
@@ -856,24 +1084,43 @@ class Session:
             idx += 1
 
         self.shared.touch()
-        if not all_read_only and not self._cancel_requested:
+        if not all_read_only and not self._cancel_requested and not self.cancel_event.is_set():
+            pre_thumb = self.gate.last
+            diff_val = 0.0
+            changed = False
             if needs_visual_poll:
-                # Adaptive poll: return immediately when the screen diffs, capped at 250ms.
-                changed = False
-                for _ in range(5):
-                    if self._cancel_requested:
+                # Wait-for-settle (250-350ms adaptive) + visual diff against pre-action frame.
+                for step in range(6):
+                    if self._cancel_requested or self.cancel_event.is_set():
                         break
-                    if await self._send_frame(force=False, bypass_gate=False):
-                        changed = True
+                    await asyncio.sleep(0.05 if step > 0 else 0.08)
+                    jpeg, thumb = await asyncio.to_thread(self.screen.frame, self.hands.cursor)
+                    if jpeg is None or thumb is None:
+                        continue
+                    diff_val = ChangeGate.diff_score(pre_thumb, thumb)
+                    if diff_val >= self.gate.threshold or step == 5:
+                        changed = pre_thumb is not None and diff_val >= self.gate.threshold
+                        self.gate.last = thumb
+                        await self._send({"realtimeInput": {
+                            "video": {"data": base64.b64encode(jpeg).decode(), "mimeType": "image/jpeg"}
+                        }})
+                        self._last_frame = time.monotonic()
+                        if changed:
+                            self._on_screen_changed()
                         break
-                    await asyncio.sleep(0.05)
-                if not changed and not self._cancel_requested:
-                    await self._send_frame(force=True)
-                    if not getattr(self.hands, "dry_run", False) and responses:
-                        last_resp = responses[-1].get("response")
-                        if isinstance(last_resp, dict) and "error" not in last_resp:
-                            last_resp["screen_changed"] = False
-                            last_resp["warning"] = "screen did not change; do NOT claim success — try another control or strategy"
+                if responses:
+                    last_resp = responses[-1].get("response")
+                    if isinstance(last_resp, dict) and getattr(self.hands, "dry_run", True) is False:
+                        last_resp.setdefault("ok", "error" not in last_resp)
+                        last_resp["screen_changed"] = changed
+                        last_resp["diff_score"] = round(diff_val, 2)
+                        if not changed and "error" not in last_resp:
+                            last_resp["warning"] = (
+                                "screen did not change; do NOT claim success — try another control or strategy"
+                            )
+                for fc_i, fc_item in enumerate(calls):
+                    if fc_i in handled_indices and fc_item.get("name") not in read_only_tools:
+                        self._record_call(fc_item.get("name", ""), fc_item.get("args") or {}, changed)
             else:
                 await self._send_frame(force=True)
 

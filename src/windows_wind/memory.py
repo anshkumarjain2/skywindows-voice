@@ -156,6 +156,17 @@ class MemoryStore:
         with self._lock:
             return self._cached_prompt
 
+    def active_plan_progress(self) -> tuple[int, int, str] | None:
+        """Return (completed_count, total_count, next_step_text) when a plan is active, else None."""
+        with self._lock:
+            if not self._plan.is_active:
+                return None
+            next_step = next(
+                (s for i, s in enumerate(self._plan.steps, start=1) if i not in self._plan.done),
+                "",
+            )
+            return (len(self._plan.done), len(self._plan.steps), next_step)
+
     def set_plan(self, goal: str, steps: list[str]) -> dict:
         clean_goal = " ".join(goal.strip().split())[:160]
         clean_steps = [" ".join(str(s).strip().split())[:140] for s in steps if str(s).strip()][:MAX_STEPS]

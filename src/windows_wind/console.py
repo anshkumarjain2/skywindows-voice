@@ -1,9 +1,9 @@
-"""Everything that prints to, or asks the user through, the terminal or Dynamic Island."""
+"""Everything that prints to, or asks the user through, the Dynamic Island or voice."""
 
 from __future__ import annotations
 
 import asyncio
-import sys
+from dataclasses import dataclass, field
 
 
 def say(text: str) -> None:
@@ -13,57 +13,104 @@ def say(text: str) -> None:
         pass
 
 
+@dataclass
+class ApprovalState:
+    """Non-blocking approval state resolved via Dynamic Island buttons or spoken yes/no."""
+
+    what: str = ""
+    _fut: asyncio.Future[bool] | None = field(default=None, repr=False)
+    _loop: asyncio.AbstractEventLoop | None = field(default=None, repr=False)
+
+    @property
+    def is_pending(self) -> bool:
+        return self._fut is not None and not self._fut.done()
+
+    def begin(self, what: str) -> asyncio.Future[bool]:
+        loop = asyncio.get_running_loop()
+        if self._fut is not None and not self._fut.done():
+            self._fut.cancel()
+        fut: asyncio.Future[bool] = loop.create_future()
+        self.what = what
+        self._fut = fut
+        self._loop = loop
+        return fut
+
+    def resolve(self, approved: bool) -> bool:
+        """Resolve any pending approval from any thread. Returns True if a pending approval was resolved."""
+        fut = self._fut
+        loop = self._loop
+        if fut is None or fut.done() or loop is None:
+            return False
+
+        def _set() -> None:
+            if not fut.done():
+                fut.set_result(bool(approved))
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            _set()
+        else:
+            loop.call_soon_threadsafe(_set)
+        return True
+
+    def clear(self) -> None:
+        self.what = ""
+        self._fut = None
+        self._loop = None
+
+
 async def ask_console(what: str) -> bool:
-    """Ask on the console before something risky. No answer in 30 s means no."""
-    if sys.stdin is None:
-        return False
-    print(f"\n  The assistant wants to: {what}\n  Allow? [y/N] ", end="", flush=True)
-    try:
-        answer = await asyncio.wait_for(asyncio.to_thread(sys.stdin.readline), 30)
-    except asyncio.TimeoutError:
-        print("(no answer: denied)")
-        return False
-    return answer.strip().lower() in {"y", "yes"}
+    """Legacy console helper retained for compatibility; non-blocking voice/UI approval is preferred."""
+    say(f"  [approval needed] {what} — say 'yes' to allow or 'no' to cancel.")
+    return False
 
 
-def make_confirmer(island):
-    """Return an async confirmer that uses the Dynamic Island buttons (and terminal if interactive)."""
+def make_confirmer(island, approval: ApprovalState | None = None, timeout: float = 30.0):
+    """Return a non-blocking async confirmer using Dynamic Island buttons and voice yes/no."""
+    state = approval if approval is not None else ApprovalState()
 
     async def confirm(what: str) -> bool:
-        has_tty = bool(sys.stdin and hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
-        island_task = asyncio.create_task(island.confirm(what, timeout=30.0))
-        console_task: asyncio.Task[bool] | None = None
+        say(f"  [confirm] Allow: {what}? (click Allow/Deny on Dynamic Island, or say 'yes'/'no')")
+        voice_fut = state.begin(what)
+        island_task = asyncio.create_task(island.confirm(what, timeout=timeout))
         try:
-            if not has_tty:
-                res = await island_task
+            done, pending = await asyncio.wait(
+                {island_task, voice_fut},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                say(f"  [confirm] {what}: timed out (denied)")
+                return False
+            first = next(iter(done))
+            if first is island_task:
+                res = first.result()
                 if res is None:
-                    return await ask_console(what)
+                    # No Dynamic Island UI active: wait cleanly for spoken yes/no until timeout.
+                    try:
+                        vres = await asyncio.wait_for(voice_fut, timeout=timeout)
+                    except asyncio.TimeoutError:
+                        say(f"  [confirm] {what}: timed out (denied)")
+                        return False
+                    say(f"  [voice] {what}: {'allowed' if vres else 'denied'}")
+                    return bool(vres)
                 say(f"  [island] {what}: {'allowed' if res else 'denied'}")
                 return bool(res)
-
-            console_task = asyncio.create_task(ask_console(what))
-            done, pending = await asyncio.wait(
-                {island_task, console_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            first = next(iter(done))
-            result = first.result()
-            if first is island_task and result is None:
-                return await console_task
-            for t in pending:
-                t.cancel()
-            if first is console_task and not island_task.done():
-                await asyncio.gather(island_task, return_exceptions=True)
-            elif first is island_task and result is not None:
-                say(f"  [island] {what}: {'allowed' if result else 'denied'}")
-            return bool(result)
+            vres = first.result()
+            say(f"  [voice] {what}: {'allowed' if vres else 'denied'}")
+            return bool(vres)
         finally:
+            state.clear()
             if not island_task.done():
                 island_task.cancel()
                 try:
                     await island_task
                 except BaseException:
                     pass
-            if console_task is not None and not console_task.done():
-                console_task.cancel()
+            if not voice_fut.done():
+                voice_fut.cancel()
 
     return confirm

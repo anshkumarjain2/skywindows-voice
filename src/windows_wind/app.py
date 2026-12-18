@@ -7,7 +7,7 @@ import inspect
 import os
 
 from .audio import Mic, Speaker
-from .console import make_confirmer, say
+from .console import ApprovalState, make_confirmer, say
 from .constants import VK_CONTROL, VK_MENU, VK_Q, VK_STOP, VK_TALK, WS_URL
 from .hands import Hands
 from .island import DynamicIsland, NoopIsland
@@ -110,7 +110,14 @@ async def connect_loop(
         except ConnectionClosed as exc:
             reason = getattr(getattr(exc, "rcvd", None), "reason", "") or exc
             msg_lower = str(reason).lower()
-            if "already connected" in msg_lower:
+            if (
+                "requested entity was not found" in msg_lower
+                or "session not found or expired" in msg_lower
+            ):
+                shared.handle = None
+                say("reconnecting (session expired; starting fresh)")
+                island.set_state("ready")
+            elif "already connected" in msg_lower:
                 # Server hasn't released the previous dropped socket yet; drop the stale handle.
                 shared.handle = None
                 say("reconnecting (refreshing session)")
@@ -243,7 +250,15 @@ async def amain(args) -> int:
     island.set_headphones(shared.full_duplex)
     island.start()
 
-    hands = Hands(screen.rect, args.dry_run, make_confirmer(island), on_failsafe=shared.stop.set)
+    approval = ApprovalState()
+    shared.approval = approval
+    hands = Hands(
+        screen.rect,
+        args.dry_run,
+        make_confirmer(island, approval=approval),
+        on_failsafe=shared.stop.set,
+        screen=screen,
+    )
     mic = Mic()
     mic_q: asyncio.Queue = asyncio.Queue(maxsize=200)
     try:

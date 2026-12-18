@@ -78,6 +78,33 @@ class Screen:
         img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
         return buf.getvalue(), img.convert("L").resize((64, 36), Image.NEAREST)
 
+    def crop_region(self, norm_x: float, norm_y: float, norm_w: float, norm_h: float) -> bytes | None:
+        """Capture a high-resolution JPEG crop of a normalized 0-1000 screen region."""
+        from PIL import Image
+
+        left, top, width, height = self.rect
+        x1 = max(0, min(width - 1, round(max(0.0, min(1000.0, float(norm_x))) / 1000 * width)))
+        y1 = max(0, min(height - 1, round(max(0.0, min(1000.0, float(norm_y))) / 1000 * height)))
+        cw = max(16, min(width - x1, round(max(10.0, min(1000.0, float(norm_w))) / 1000 * width)))
+        ch = max(16, min(height - y1, round(max(10.0, min(1000.0, float(norm_h))) / 1000 * height)))
+        shot = None
+        for attempt in range(2):
+            try:
+                shot = self._sct().grab({"left": left + x1, "top": top + y1, "width": cw, "height": ch})
+                break
+            except Exception:
+                self._tls.sct = None
+                if attempt == 1:
+                    return None
+        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        max_dim = 1024
+        if img.width > max_dim or img.height > max_dim:
+            scale = min(max_dim / img.width, max_dim / img.height)
+            img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=80, optimize=True)
+        return buf.getvalue()
+
 
 class ChangeGate:
     """Only let a frame through when the screen differs from the last one sent."""
@@ -86,14 +113,23 @@ class ChangeGate:
         self.threshold = threshold
         self.last = None
 
-    def changed(self, thumb) -> bool:
+    @staticmethod
+    def diff_score(prev_thumb, cur_thumb) -> float:
+        """Return mean pixel difference (0.0-255.0) between two same-size grayscale thumbnails."""
         from PIL import ImageChops, ImageStat
 
+        if prev_thumb is None or cur_thumb is None:
+            return 255.0
+        try:
+            return float(ImageStat.Stat(ImageChops.difference(cur_thumb, prev_thumb)).mean[0])
+        except Exception:
+            return 0.0
+
+    def changed(self, thumb) -> bool:
         if self.last is None:
             self.last = thumb
             return True
-        mean = ImageStat.Stat(ImageChops.difference(thumb, self.last)).mean[0]
-        if mean >= self.threshold:
+        if self.diff_score(self.last, thumb) >= self.threshold:
             self.last = thumb
             return True
         return False

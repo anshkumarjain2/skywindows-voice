@@ -85,7 +85,10 @@ TOOLS = [
     },
     {
         "name": "type_text",
-        "description": "Type text into whatever has keyboard focus. Click the field first if needed.",
+        "description": (
+            "Type text into whatever has keyboard focus. Click the field first if needed. "
+            "press_enter defaults to false so autocomplete dropdowns stay open for selection."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -215,7 +218,8 @@ TOOLS = [
         "name": "plan_task",
         "description": (
             "Save a multi-step checklist for a complex task (3+ steps) before starting so you never forget "
-            "what you are doing. Returns the plan and next_step."
+            "what you are doing. Preserve literal calendar dates/numbers/entities verbatim (never rewrite "
+            "'December 20' as 'tomorrow'). Returns the plan and next_step."
         ),
         "parameters": {
             "type": "object",
@@ -256,6 +260,161 @@ TOOLS = [
                 "fact": {"type": "string", "description": "concise fact to remember"},
             },
             "required": ["fact"],
+        },
+    },
+    {
+        "name": "create_folder",
+        "description": (
+            "Deterministically create a folder (preferred over File Explorer/Desktop right-click). "
+            "Supports 'Desktop', 'Documents', 'Downloads', '~', or full paths."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "folder path (e.g. 'Desktop/wind_test')"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "rename_path",
+        "description": (
+            "Deterministically rename or move a file/folder (preferred over F2 or right-click). "
+            "Supports 'Desktop', 'Documents', 'Downloads', '~', or full paths."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "src": {"type": "string", "description": "existing path (e.g. 'Desktop/wind_test')"},
+                "dst": {"type": "string", "description": "new name or path (e.g. 'wind_done' or 'Desktop/wind_done')"},
+            },
+            "required": ["src", "dst"],
+        },
+    },
+    {
+        "name": "list_directory",
+        "description": (
+            "List files and folders inside a directory. Supports 'Desktop', 'Documents', 'Downloads', '~', or full paths."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "directory path (default 'Desktop')"},
+            },
+        },
+    },
+    {
+        "name": "get_system_status",
+        "description": (
+            "Return exact battery percentage, plugged-in/charging state, active foreground window title "
+            "and process name, and open top-level windows. Prefer this over reading the taskbar visually."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "zoom_region",
+        "description": (
+            "Capture a high-resolution zoomed crop of a small region on the 0-1000 screen grid "
+            "(e.g. video player controls or small buttons) when UI Automation cannot find the target."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number", "description": "top-left x on 0-1000 grid"},
+                "y": {"type": "number", "description": "top-left y on 0-1000 grid"},
+                "width": {"type": "number", "description": "crop width on 0-1000 grid"},
+                "height": {"type": "number", "description": "crop height on 0-1000 grid"},
+            },
+            "required": ["x", "y", "width", "height"],
+        },
+    },
+    {
+        "name": "fetch_and_copy_image",
+        "description": (
+            "Fetch a real image from a URL or search query, save it locally, and place real CF_DIB bitmap data "
+            "on the Windows clipboard so Ctrl+V pastes the image in Figma, PowerPoint, or Word."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query_or_url": {"type": "string", "description": "direct image URL or search query"},
+            },
+            "required": ["query_or_url"],
+        },
+    },
+    {
+        "name": "download_image",
+        "description": "Download a real image from a URL or search query and save it to save_path.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query_or_url": {"type": "string", "description": "direct image URL or search query"},
+                "save_path": {"type": "string", "description": "destination path (e.g. 'Downloads/photo.jpg')"},
+            },
+            "required": ["query_or_url", "save_path"],
+        },
+    },
+    {
+        "name": "set_clipboard_text",
+        "description": "Place exact Unicode text on the Windows clipboard.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "get_clipboard_info",
+        "description": "Check the current clipboard format ('image', 'text', or 'empty') and preview before Ctrl+V.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "create_powerpoint",
+        "description": "Create a .pptx presentation file directly and open it in PowerPoint.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "file path (e.g. 'Desktop/deck.pptx')"},
+                "slides": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "bullets": {"type": "array", "items": {"type": "string"}},
+                            "image_path": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            "required": ["filename", "slides"],
+        },
+    },
+    {
+        "name": "create_word_doc",
+        "description": "Create a .docx Word document directly and open it in Word.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "file path (e.g. 'Desktop/report.docx')"},
+                "content": {"type": "string", "description": "document text content"},
+            },
+            "required": ["filename", "content"],
+        },
+    },
+    {
+        "name": "write_note",
+        "description": "Write a UTF-8 text note file directly and open it in Notepad.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "file path (e.g. 'Desktop/note.txt')"},
+                "content": {"type": "string", "description": "note text content"},
+            },
+            "required": ["filename", "content"],
         },
     },
 ]

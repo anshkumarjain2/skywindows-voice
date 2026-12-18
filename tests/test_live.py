@@ -563,7 +563,8 @@ def test_click_element_retry_cap_and_cancel_drains_queue():
     resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
     assert resps[0]["response"] == OK
     assert resps[1]["response"] == OK
-    assert "retry cap (2)" in resps[2]["response"]["error"]
+    assert resps[2]["response"]["error"] == "stuck_loop_detected"
+    assert resps[2]["response"]["ok"] is False
 
     # cancel_current drains queued tool batches immediately.
     session.calls_q.put_nowait([{"id": "q1", "name": "click", "args": {"x": 10, "y": 10}}])
@@ -702,3 +703,128 @@ def test_cycle_detector_with_pil_image_and_multistep_workflows():
     run(scenario(), timeout=5)
     resps = [m["toolResponse"]["functionResponses"] for m in ws.sent if "toolResponse" in m]
     assert all(r["response"] == OK for batch in resps for r in batch)
+
+
+def test_stuck_loop_detection_and_barge_in_queue_flush():
+    session, ws, shared, speaker, _ = make_session([])
+    # Record 2 no-op clicks within 25px of (500, 500) on 1920x1080 -> 3rd attempt must be blocked.
+    session._record_call("click", {"x": 500, "y": 500}, screen_changed=False)
+    session._record_call("click", {"x": 505, "y": 502}, screen_changed=False)
+    assert session._is_stuck_loop("click", {"x": 503, "y": 498}) is True
+    assert session._is_stuck_loop("click", {"x": 800, "y": 800}) is False
+
+    # Barge-in / cancel_current sets cancel_event and flushes queued actions immediately.
+    session.calls_q.put_nowait([{"id": "q1", "name": "type_text", "args": {"text": "stale"}}])
+    session.calls_q.put_nowait([{"id": "q2", "name": "drag", "args": {"from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2}}])
+    session.cancel_current()
+    assert session.cancel_event.is_set()
+    assert session.calls_q.empty()
+
+
+def test_session_resumption_handle_reset_on_expired_error():
+    import argparse
+    import types
+    import websockets.asyncio.client as ws_client
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+    import windows_wind.app as app_mod
+
+    shared = Shared(handle="stale-handle-123")
+    shared.recent_turns.append("- User: open notepad")
+    attempts = {"n": 0}
+
+    class _FakeCM:
+        async def __aenter__(self):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise ConnectionClosedError(
+                    Close(1008, "BidiGenerateContent session not found or expired"),
+                    None,
+                )
+            shared.stop.set()
+            return FakeWS([(0.0, {"setupComplete": {}})])
+
+        async def __aexit__(self, *exc):
+            return False
+
+    orig_connect = ws_client.connect
+    ws_client.connect = lambda *a, **kw: _FakeCM()
+    try:
+        args = argparse.Namespace(model="gemini-4-live", dry_run=True)
+        rc = run(
+            app_mod.connect_loop(
+                args, "fake-key", shared, FakeScreen(),
+                Hands((0, 0, 1920, 1080), True, Confirm(False)),
+                FakeSpeaker(), asyncio.Queue(),
+                types.SimpleNamespace(set_state=lambda *a, **kw: None),
+                "ready",
+            ),
+            timeout=10,
+        )
+        assert rc == 0
+        assert shared.handle is None
+        assert attempts["n"] >= 2
+    finally:
+        ws_client.connect = orig_connect
+
+
+def test_non_blocking_voice_approval_state():
+    from windows_wind.console import ApprovalState, make_confirmer
+
+    class _NoopIsland:
+        async def confirm(self, what, timeout=30.0):
+            return None
+
+    async def scenario():
+        approval = ApprovalState()
+        confirmer = make_confirmer(_NoopIsland(), approval=approval, timeout=5.0)
+        task = asyncio.create_task(confirmer("delete note.txt"))
+        await asyncio.sleep(0.05)
+        assert approval.is_pending is True
+        assert approval.resolve(True) is True
+        return await task
+
+    assert run(scenario(), timeout=5) is True
+
+
+def test_local_date_grounding_and_autonomous_plan_continuation():
+    from datetime import datetime
+    from windows_wind.live import local_date_line
+    from windows_wind.memory import MemoryStore
+    import tempfile
+    from pathlib import Path
+
+    expected_date = datetime.now().astimezone().strftime("%A, %B %d, %Y (%Z)")
+    assert local_date_line() == f"Current Local Date: {expected_date}"
+    setup_txt = build_setup("gemini-4-live", None)["setup"]["systemInstruction"]["parts"][0]["text"]
+    assert f"Current Local Date: {expected_date}" in setup_txt
+
+    with tempfile.TemporaryDirectory() as td:
+        mem = MemoryStore(path=Path(td) / "mem.json")
+        mem.set_plan("Book flight December 20", ["Open Chrome", "Search flights", "Compare prices"])
+        ws = FakeWS([(0.0, {"setupComplete": {}})])
+        hands = Hands((0, 0, 1920, 1080), True, Confirm(False), memory=mem)
+        s = Session(ws, Shared(), FakeScreen(), hands, FakeSpeaker(), asyncio.Queue(), "gemini-4-live")
+
+        async def scenario():
+            s._loop = asyncio.get_running_loop()
+            s.ready.set()
+            s._schedule_plan_continuation()
+            assert s._plan_continue_task is not None
+            await s._plan_continue_task
+            cont_msgs = [m for m in ws.sent if "clientContent" in m]
+            assert len(cont_msgs) == 1
+            assert "step 1/3 still pending" in cont_msgs[0]["clientContent"]["turns"][0]["parts"][0]["text"]
+
+            # Barge-in / cancel stops further autonomous continuations.
+            s.cancel_current()
+            s._schedule_plan_continuation()
+            assert s._plan_continue_count == 1
+
+        run(scenario(), timeout=5)
+
+    # Smart barge-in filter ignores unrelated chatter and catches explicit stop intent.
+    assert Session._is_stop_or_correction_intent("some random youtube tv chatter") is False
+    assert Session._is_stop_or_correction_intent("stop") is True
+    assert Session._is_stop_or_correction_intent("wind stop") is True
+    assert Session._is_stop_or_correction_intent("no do that instead") is True

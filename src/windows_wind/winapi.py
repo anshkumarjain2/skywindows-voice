@@ -45,6 +45,9 @@ def _win32_apis():
     user32.GetWindowTextW.restype = ctypes.c_int
     user32.GetForegroundWindow.argtypes = []
     user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetConsoleWindow = getattr(kernel32, "GetConsoleWindow", None)
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.IsWindowVisible.restype = wintypes.BOOL
     user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -83,6 +86,14 @@ def _win32_apis():
     gdi32.DeleteObject.restype = wintypes.BOOL
     kernel32.GetCurrentThreadId.argtypes = []
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     try:
         dwmapi = ctypes.windll.dwmapi
         dwmapi.DwmGetWindowAttribute.argtypes = [
@@ -199,6 +210,299 @@ def _mouse_helper():
         return user32.SendInput(1, ctypes.byref(ev), size) > 0
 
     return to_abs, send_mi
+
+
+def get_foreground_window_info() -> dict:
+    """Return foreground window hwnd, pid, title, process_name, class_name, and focused child class_name."""
+    empty = {"hwnd": 0, "pid": 0, "title": "", "process_name": "", "class_name": "", "focus_class": ""}
+    if sys.platform != "win32":
+        return empty
+    from ctypes import wintypes
+
+    apis = _win32_apis()
+    user32 = apis["user32"]
+    kernel32 = apis["kernel32"]
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return empty
+    title = _window_title(hwnd)
+    cls_buf = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, cls_buf, 128)
+    class_name = cls_buf.value or ""
+
+    pid_val = wintypes.DWORD(0)
+    tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
+    pid = int(pid_val.value)
+    proc_name = ""
+    if pid:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if hproc:
+            try:
+                buf_len = wintypes.DWORD(260)
+                buf = ctypes.create_unicode_buffer(buf_len.value)
+                if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(buf_len)):
+                    proc_name = os.path.basename(buf.value)
+            finally:
+                kernel32.CloseHandle(hproc)
+
+    focus_class = ""
+    try:
+        class GUITHREADINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND),
+                ("hwndCapture", wintypes.HWND),
+                ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND),
+                ("hwndCaret", wintypes.HWND),
+                ("rcCaret", wintypes.RECT),
+            ]
+
+        gti = GUITHREADINFO()
+        gti.cbSize = ctypes.sizeof(GUITHREADINFO)
+        user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+        user32.GetGUIThreadInfo.restype = wintypes.BOOL
+        if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(gti)) and gti.hwndFocus:
+            fbuf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(gti.hwndFocus, fbuf, 128)
+            focus_class = fbuf.value or ""
+    except Exception:
+        focus_class = ""
+
+    return {
+        "hwnd": int(hwnd),
+        "pid": pid,
+        "title": title,
+        "process_name": proc_name,
+        "class_name": class_name,
+        "focus_class": focus_class,
+    }
+
+
+def get_own_process_pids() -> set[int]:
+    """Return this process PID plus its console host window PID (if any)."""
+    pids = {os.getpid()}
+    if sys.platform != "win32":
+        return pids
+    try:
+        from ctypes import wintypes
+
+        apis = _win32_apis()
+        kernel32 = apis["kernel32"]
+        user32 = apis["user32"]
+        get_cw = getattr(kernel32, "GetConsoleWindow", None)
+        if get_cw is not None:
+            get_cw.argtypes = []
+            get_cw.restype = wintypes.HWND
+            chwnd = get_cw()
+            if chwnd:
+                cpid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(chwnd, ctypes.byref(cpid))
+                if cpid.value:
+                    pids.add(int(cpid.value))
+        ppid = os.getppid()
+        if ppid:
+            pids.add(int(ppid))
+    except Exception:
+        pass
+    return pids
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Write Unicode text to the Windows clipboard via Win32 ctypes (CF_UNICODETEXT)."""
+    if sys.platform != "win32":
+        return False
+    from ctypes import wintypes
+
+    user32 = _win32_apis()["user32"]
+    kernel32 = _win32_apis()["kernel32"]
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    encoded = (text + "\x00").encode("utf-16-le")
+    for _ in range(3):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, encoded, len(encoded))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+            kernel32.GlobalFree(hmem)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_image_dib(image_path: str) -> bool:
+    """Load an image via Pillow and place CF_DIB bitmap data onto the Windows clipboard."""
+    if sys.platform != "win32":
+        return False
+    from ctypes import wintypes
+    import io
+    from PIL import Image
+
+    with Image.open(image_path) as img:
+        rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, "BMP")
+        dib = buf.getvalue()[14:]  # Strip 14-byte BITMAPFILEHEADER to yield CF_DIB.
+
+    user32 = _win32_apis()["user32"]
+    kernel32 = _win32_apis()["kernel32"]
+    CF_DIB = 8
+    GMEM_MOVEABLE = 0x0002
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    for _ in range(3):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, dib, len(dib))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_DIB, hmem):
+            kernel32.GlobalFree(hmem)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def get_clipboard_info() -> dict:
+    """Return {'format': 'image'|'text'|'empty', 'preview': str} from the Windows clipboard."""
+    if sys.platform != "win32":
+        return {"format": "empty", "preview": ""}
+    from ctypes import wintypes
+
+    user32 = _win32_apis()["user32"]
+    kernel32 = _win32_apis()["kernel32"]
+    CF_DIB = 8
+    CF_UNICODETEXT = 13
+
+    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    if user32.IsClipboardFormatAvailable(CF_DIB):
+        return {"format": "image", "preview": "<bitmap image on clipboard>"}
+    if user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+        if user32.OpenClipboard(None):
+            try:
+                h = user32.GetClipboardData(CF_UNICODETEXT)
+                if h:
+                    ptr = kernel32.GlobalLock(h)
+                    if ptr:
+                        try:
+                            text = ctypes.wstring_at(ptr)
+                            return {"format": "text", "preview": text[:120], "length": len(text)}
+                        finally:
+                            kernel32.GlobalUnlock(h)
+            finally:
+                user32.CloseClipboard()
+        return {"format": "text", "preview": ""}
+    return {"format": "empty", "preview": ""}
+
+
+def get_system_power_status() -> dict:
+    """Return battery percentage, plugged_in, and charging state via Win32 GetSystemPowerStatus."""
+    if sys.platform != "win32":
+        return {"battery_percent": None, "plugged_in": None, "charging": None}
+    try:
+        from ctypes import wintypes
+
+        class SYSTEM_POWER_STATUS(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", wintypes.BYTE),
+                ("BatteryFlag", wintypes.BYTE),
+                ("BatteryLifePercent", wintypes.BYTE),
+                ("SystemStatusFlag", wintypes.BYTE),
+                ("BatteryLifeTime", wintypes.DWORD),
+                ("BatteryFullLifeTime", wintypes.DWORD),
+            ]
+
+        sps = SYSTEM_POWER_STATUS()
+        kernel32 = _win32_apis()["kernel32"]
+        kernel32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(SYSTEM_POWER_STATUS)]
+        kernel32.GetSystemPowerStatus.restype = wintypes.BOOL
+        if kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
+            pct = int(sps.BatteryLifePercent) if sps.BatteryLifePercent <= 100 else None
+            plugged = True if sps.ACLineStatus == 1 else (False if sps.ACLineStatus == 0 else None)
+            charging = bool(sps.BatteryFlag & 8) if sps.BatteryFlag != 255 else None
+            return {"battery_percent": pct, "plugged_in": plugged, "charging": charging}
+    except Exception:
+        pass
+    return {"battery_percent": None, "plugged_in": None, "charging": None}
 
 
 def get_cursor_pos() -> tuple[int, int] | None:
