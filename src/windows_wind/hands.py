@@ -105,7 +105,8 @@ class Hands:
             async with self._exec_lock:
                 return await fn(clean_args)
         except Exception as exc:
-            if self.pg is not None and isinstance(exc, self.pg.FailSafeException):
+            fs_exc = getattr(self.pg, "FailSafeException", None)
+            if fs_exc is not None and isinstance(exc, fs_exc):
                 say("  mouse hit a screen corner: stopping")
                 if self.on_failsafe:
                     self.on_failsafe()

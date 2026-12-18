@@ -198,6 +198,7 @@ def test_destructive_confirmation_gates_and_normal_bypass():
 
 
 def test_excel_formula_tab_unescaping_and_unc_preservation():
+    import sys
     import windows_wind.hands as hands_mod
 
     raw = "Item\\tQty\\tTotal\\nApple\\t2\\t=B2*C2\\n=SUM(C2:C2)\\t=MIN(F2:F6)"
@@ -206,17 +207,20 @@ def test_excel_formula_tab_unescaping_and_unc_preservation():
     assert Hands.unescape_text("\\\\server\\share\\new_tab.xlsx") == "\\\\server\\share\\new_tab.xlsx"
 
     sent: list[str] = []
+    orig_platform = sys.platform
     orig_send = hands_mod.send_unicode_text
     orig_fg = hands_mod.get_foreground_window_title
     hands_mod.send_unicode_text = lambda text: sent.append(text) or True
     hands_mod.get_foreground_window_title = lambda: "Book1 - Excel"
     try:
+        sys.platform = "win32"
         h = Hands(RECT, False, Confirm(False))
         h.pg = types.SimpleNamespace(press=lambda k: None)
         h._expected_window = "excel"
         assert run(h.execute("type_text", {"text": raw, "press_enter": True})) == OK
         assert sent == [expected]
     finally:
+        sys.platform = orig_platform
         hands_mod.send_unicode_text = orig_send
         hands_mod.get_foreground_window_title = orig_fg
 
@@ -236,6 +240,7 @@ def test_split_button_dropdown_arrow_and_matching():
 
 
 def test_word_excel_focus_switching_and_aliases():
+    import sys
     import windows_wind.hands as hands_mod
 
     assert hands_mod._WINDOW_TITLE_ALIASES["winword"] == "word"
@@ -243,11 +248,13 @@ def test_word_excel_focus_switching_and_aliases():
 
     focused: list[str] = []
     fg_title = {"value": "Google Chrome"}
+    orig_platform = sys.platform
     orig_fg = hands_mod.get_foreground_window_title
     orig_focus = hands_mod.focus_window
     hands_mod.get_foreground_window_title = lambda: fg_title["value"]
     hands_mod.focus_window = lambda title: focused.append(title) or title
     try:
+        sys.platform = "win32"
         h, _ = dry()
         h._expected_window = "excel"
         h._ensure_expected_window_sync()
@@ -262,5 +269,6 @@ def test_word_excel_focus_switching_and_aliases():
         h._ensure_expected_window_sync()
         assert focused == ["excel", "word"]
     finally:
+        sys.platform = orig_platform
         hands_mod.get_foreground_window_title = orig_fg
         hands_mod.focus_window = orig_focus
