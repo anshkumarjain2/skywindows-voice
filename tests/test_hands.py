@@ -277,51 +277,57 @@ def test_word_excel_focus_switching_and_aliases():
         hands_mod.focus_window = orig_focus
 
 
-def test_self_terminal_and_desktop_focus_blocking(tmp_path):
+def test_self_terminal_and_desktop_focus_blocking():
     import sys
+    import tempfile
+    from pathlib import Path
     import windows_wind.hands as hands_mod
 
     orig_platform = sys.platform
     orig_info = hands_mod.get_foreground_window_info
-    try:
-        sys.platform = "win32"
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
         h = Hands(RECT, True, Confirm(False))
         h.dry_run = False
         h._own_pids = {9999}
-
-        # Self-terminal focused: must block typing/hotkeys.
-        hands_mod.get_foreground_window_info = lambda: {
-            "hwnd": 1, "pid": 9999, "title": "Windows PowerShell",
-            "process_name": "powershell.exe", "class_name": "ConsoleWindowClass", "focus_class": "",
-        }
-        res = run(h.execute("type_text", {"text": "hello"}))
-        assert res["ok"] is False and res["error"] == "self_terminal_focused"
-
-        # Desktop focused without Edit control: must block F2/typing.
-        hands_mod.get_foreground_window_info = lambda: {
-            "hwnd": 2, "pid": 1234, "title": "Program Manager",
-            "process_name": "explorer.exe", "class_name": "Progman", "focus_class": "SysListView32",
-        }
-        res2 = run(h.execute("hotkey", {"keys": "f2"}))
-        assert res2["ok"] is False and res2["error"] == "desktop_focused_use_rename_path"
-
-        # Native OS tools work deterministically (create -> list -> rename).
         h_os = Hands(RECT, True, Confirm(False))
         h_os.dry_run = False
-        folder = tmp_path / "wind_a"
-        assert run(h_os.execute("create_folder", {"path": str(folder)}))["ok"] is True
-        assert folder.is_dir()
-        listed = run(h_os.execute("list_directory", {"path": str(tmp_path)}))
-        assert any(e["name"] == "wind_a" and e["is_dir"] for e in listed["entries"])
-        renamed = run(h_os.execute("rename_path", {"src": str(folder), "dst": "wind_b"}))
-        assert renamed["ok"] is True and (tmp_path / "wind_b").is_dir()
-    finally:
-        sys.platform = orig_platform
-        hands_mod.get_foreground_window_info = orig_info
+        try:
+            sys.platform = "win32"
+
+            # Self-terminal focused: must block typing/hotkeys.
+            hands_mod.get_foreground_window_info = lambda: {
+                "hwnd": 1, "pid": 9999, "title": "Windows PowerShell",
+                "process_name": "powershell.exe", "class_name": "ConsoleWindowClass", "focus_class": "",
+            }
+            res = run(h.execute("type_text", {"text": "hello"}))
+            assert res["ok"] is False and res["error"] == "self_terminal_focused"
+
+            # Desktop focused without Edit control: must block F2/typing.
+            hands_mod.get_foreground_window_info = lambda: {
+                "hwnd": 2, "pid": 1234, "title": "Program Manager",
+                "process_name": "explorer.exe", "class_name": "Progman", "focus_class": "SysListView32",
+            }
+            res2 = run(h.execute("hotkey", {"keys": "f2"}))
+            assert res2["ok"] is False and res2["error"] == "desktop_focused_use_rename_path"
+
+            # Native OS tools work deterministically (create -> list -> rename).
+            folder = tmp_path / "wind_a"
+            assert run(h_os.execute("create_folder", {"path": str(folder)}))["ok"] is True
+            assert folder.is_dir()
+            listed = run(h_os.execute("list_directory", {"path": str(tmp_path)}))
+            assert any(e["name"] == "wind_a" and e["is_dir"] for e in listed["entries"])
+            renamed = run(h_os.execute("rename_path", {"src": str(folder), "dst": "wind_b"}))
+            assert renamed["ok"] is True and (tmp_path / "wind_b").is_dir()
+        finally:
+            sys.platform = orig_platform
+            hands_mod.get_foreground_window_info = orig_info
 
 
-def test_long_type_text_no_truncation_and_window_close_guard(tmp_path):
+def test_long_type_text_no_truncation_and_window_close_guard():
     import sys
+    import tempfile
+    from pathlib import Path
     import windows_wind.hands as hands_mod
 
     long_text = "A" * 120
@@ -372,9 +378,11 @@ def test_long_type_text_no_truncation_and_window_close_guard(tmp_path):
         from windows_wind.docs_tools import build_docx, build_pptx
         import zipfile
 
-        docx_p = build_docx(tmp_path / "test.docx", "Hello World")
-        pptx_p = build_pptx(tmp_path / "test.pptx", [{"title": "Intro", "bullets": ["One", "Two"]}])
-        assert zipfile.is_zipfile(docx_p) and zipfile.is_zipfile(pptx_p)
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            docx_p = build_docx(tmp_path / "test.docx", "Hello World")
+            pptx_p = build_pptx(tmp_path / "test.pptx", [{"title": "Intro", "bullets": ["One", "Two"]}])
+            assert zipfile.is_zipfile(docx_p) and zipfile.is_zipfile(pptx_p)
     finally:
         sys.platform = orig_platform
         hands_mod.send_unicode_text = orig_send
