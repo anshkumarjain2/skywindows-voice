@@ -213,10 +213,11 @@ def test_excel_formula_tab_unescaping_and_unc_preservation():
     hands_mod.send_unicode_text = lambda text: sent.append(text) or True
     hands_mod.get_foreground_window_title = lambda: "Book1 - Excel"
     try:
-        sys.platform = "win32"
-        h = Hands(RECT, False, Confirm(False))
+        h = Hands(RECT, True, Confirm(False))
+        h.dry_run = False
         h.pg = types.SimpleNamespace(press=lambda k: None)
         h._expected_window = "excel"
+        sys.platform = "win32"
         assert run(h.execute("type_text", {"text": raw, "press_enter": True})) == OK
         assert sent == [expected]
     finally:
