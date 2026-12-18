@@ -741,11 +741,14 @@ def test_session_resumption_handle_reset_on_expired_error():
                     Close(1008, "BidiGenerateContent session not found or expired"),
                     None,
                 )
-            shared.stop.set()
-            return FakeWS([(0.0, {"setupComplete": {}})])
+            return FakeWS([(0.0, {"setupComplete": {}}), (0.05, {"goAway": {"timeLeft": "1s"}})])
 
         async def __aexit__(self, *exc):
             return False
+
+    def _on_session(sess):
+        if sess is not None and attempts["n"] >= 2:
+            shared.stop.set()
 
     orig_connect = ws_client.connect
     ws_client.connect = lambda *a, **kw: _FakeCM()
@@ -758,8 +761,9 @@ def test_session_resumption_handle_reset_on_expired_error():
                 FakeSpeaker(), asyncio.Queue(),
                 types.SimpleNamespace(set_state=lambda *a, **kw: None),
                 "ready",
+                on_session=_on_session,
             ),
-            timeout=10,
+            timeout=15,
         )
         assert rc == 0
         assert shared.handle is None
