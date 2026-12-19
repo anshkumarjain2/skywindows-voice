@@ -83,22 +83,31 @@ Risky hotkeys (`Alt+F4`, `Delete`, `Shift+Delete`, `Ctrl+Shift+Delete`, `Win+L`,
 
 ## Quick start
 
-Requirements: **Windows 10 or 11**, **Python 3.11+**, a microphone, and an API key from [Google AI Studio](https://aistudio.google.com/apikey).
+Requirements: **Windows 10 or 11**, **Python 3.11+**, a working microphone (enable **Allow desktop apps to access your microphone** in Windows Settings → Privacy & security → Microphone), and an API key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```powershell
 git clone https://github.com/anshkumarjain2/skywindows-voice.git
 cd skywindows-voice
 
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e .
+# Verify Python 3.11+ (use `py -3` if `python` opens the Microsoft Store)
+py -3 --version
+py -3 -m venv .venv
 
-# Set your API key in PowerShell (or copy .env.example to .env)
+# Install (works even if PowerShell blocks Activate.ps1)
+.\.venv\Scripts\python.exe -m pip install -e .
+
+# Set your API key (Option A: current PowerShell session)
 $env:GEMINI_API_KEY = "your-key"
+# Option B: persist in .env (run Wind from this repo folder)
+# Copy-Item .env.example .env   # then paste your key inside .env
 
-windows-wind --dry-run     # first run: logs actions without clicking
-windows-wind               # live desktop control (or: wind)
+.\.venv\Scripts\windows-wind.exe --dry-run   # first run: logs actions without clicking
+.\.venv\Scripts\windows-wind.exe             # live desktop control (add --show-in-capture to record the HUD)
 ```
+
+> **Tip (if you prefer activating the venv):** If PowerShell says `Activate.ps1 cannot be loaded because running scripts is disabled`, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then `.\.venv\Scripts\Activate.ps1` and simply run `windows-wind` (or `wind`).
+>
+> **Note:** On **Command Prompt (`cmd.exe`)**, use `set GEMINI_API_KEY=your-key` instead of `$env:GEMINI_API_KEY`. On **macOS/Linux**, only `--dry-run` is supported because desktop input uses Win32 APIs.
 
 Try saying:
 - *"Open Chrome, select my profile, and navigate to GitHub."*
@@ -119,7 +128,7 @@ Try saying:
 | **Mouse into a screen corner** | Emergency fail-safe stop. |
 
 Available tools:
-`click` · `click_element` · `get_ui_elements` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `maximize_window` · `close_window` · `list_windows` · `wait` · `stop_action` · `plan_task` · `step_done` · `remember`
+`click` · `click_id` · `click_element` · `get_ui_elements` · `zoom_region` · `drag` · `type_text` · `hotkey` · `scroll` · `open_app` · `focus_window` · `maximize_window` · `close_window` · `list_windows` · `wait` · `stop_action` · `create_folder` · `rename_path` · `list_directory` · `read_text_file` · `write_text_file` · `write_note` · `create_powerpoint` · `create_word_doc` · `get_system_status` · `fetch_and_copy_image` · `download_image` · `set_clipboard_text` · `get_clipboard_info` · `plan_task` · `step_done` · `remember` · `remember_preference` · `recall_memory` · `memory_update` · `memory_get`
 
 ---
 
@@ -132,6 +141,7 @@ Available tools:
 | Thinking level | `GEMINI_THINKING_LEVEL` (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`) | `MINIMAL` |
 | Talk mode | `--push-to-talk` / `--ptt` for hold-`F9` | hands-free (`AUTO`) |
 | Dynamic Island HUD | `--no-ui` to disable | on |
+| Screen recording | `--show-in-capture` (or `WIND_SHOW_IN_CAPTURE=1`) | hidden from capture |
 | Full-duplex | `--headphones` for barge-in while speaking | echo-guarded |
 | Voice replies | `--mute` to turn off speaker output | on |
 | Dry run | `--dry-run` | off |
