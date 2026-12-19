@@ -13,7 +13,7 @@ An open-source, hands-free voice-and-screen AI desktop agent for Windows powered
 <br />
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Windows](https://img.shields.io/badge/Windows-10_%2F_11-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
-[![Tests](https://img.shields.io/badge/Pytest-48_Passing-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](#development--contributing)
+[![Tests](https://img.shields.io/badge/Pytest-68_Passing-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](#development--contributing)
 
 <br />
 
@@ -47,6 +47,9 @@ An open-source, hands-free voice-and-screen AI desktop agent for Windows powered
 ---
 
 ## What it can do
+
+### Free, open-source alternative to OpenAI's Skydive
+While OpenAI's [Skydive](https://openai.com/index/meet-skydive/) is limited to the ChatGPT macOS app on paid plans, **Wind** brings real-time voice-and-screen desktop automation natively to **Windows 10/11**—100% free and open-source under the MIT license, powered by your own Gemini API key.
 
 ### Act in any app
 Clicks, double-clicks, drags, scrolls, types, and presses shortcuts across any Windows desktop app—including WinUI3 apps, Electron/WebGL workspaces, browsers, and productivity suites—using hardware-level Win32 `SendInput` events and a `0–1000` resolution-independent coordinate grid.

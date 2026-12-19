@@ -46,25 +46,64 @@ def download_url_to_file(query_or_url: str, dest: Path, timeout: float = 15.0) -
     return dest
 
 
-def build_docx(dest: Path, content: str) -> Path:
+def build_docx(
+    dest: Path,
+    content: str = "",
+    title: str = "",
+    sections: list[dict] | None = None,
+) -> Path:
     """Create a .docx document (uses python-docx if installed, else zero-dep OOXML zip)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    clean_title = str(title or "").strip()
+    clean_content = str(content or "")
+    clean_sections = [s for s in (sections or []) if isinstance(s, dict)]
+
     try:
         from docx import Document  # type: ignore[import-not-found]
 
         doc = Document()
-        for line in content.replace("\r\n", "\n").split("\n"):
-            doc.add_paragraph(line)
+        if clean_title:
+            doc.add_heading(clean_title, level=0)
+        if clean_content:
+            for line in clean_content.replace("\r\n", "\n").split("\n"):
+                doc.add_paragraph(line)
+        for sec in clean_sections:
+            heading = str(sec.get("heading", "")).strip()
+            body = str(sec.get("body", ""))
+            if heading:
+                doc.add_heading(heading, level=1)
+            if body:
+                for line in body.replace("\r\n", "\n").split("\n"):
+                    doc.add_paragraph(line)
         doc.save(str(dest))
         return dest
     except ImportError:
         pass
 
-    paragraphs = []
-    for line in content.replace("\r\n", "\n").split("\n"):
+    paragraphs: list[str] = []
+    if clean_title:
         paragraphs.append(
-            f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>'
+            f'<w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr>'
+            f'<w:t xml:space="preserve">{escape(clean_title)}</w:t></w:r></w:p>'
         )
+    if clean_content or not clean_sections:
+        for line in clean_content.replace("\r\n", "\n").split("\n"):
+            paragraphs.append(
+                f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>'
+            )
+    for sec in clean_sections:
+        heading = str(sec.get("heading", "")).strip()
+        body = str(sec.get("body", ""))
+        if heading:
+            paragraphs.append(
+                f'<w:p><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr>'
+                f'<w:t xml:space="preserve">{escape(heading)}</w:t></w:r></w:p>'
+            )
+        if body:
+            for line in body.replace("\r\n", "\n").split("\n"):
+                paragraphs.append(
+                    f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>'
+                )
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -93,6 +132,22 @@ def build_docx(dest: Path, content: str) -> Path:
     return dest
 
 
+def _resolve_slide_image(slide_data: dict, idx: int) -> Path | None:
+    """Return a local image file path for a slide, downloading if given a URL or query."""
+    spec = str(slide_data.get("image_path") or slide_data.get("image_query_or_path") or "").strip()
+    if not spec:
+        return None
+    cand = Path(spec).expanduser()
+    if cand.is_file():
+        return cand
+    cache_dir = Path.home() / ".windows_wind_cache"
+    cache_dest = cache_dir / f"slide_{idx}_{abs(hash(spec)) % 1000000}.jpg"
+    try:
+        return download_url_to_file(spec, cache_dest)
+    except Exception:
+        return None
+
+
 def build_pptx(dest: Path, slides: list[dict]) -> Path:
     """Create a .pptx deck (uses python-pptx if installed, else zero-dep OOXML zip)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -115,9 +170,12 @@ def build_pptx(dest: Path, slides: list[dict]) -> Path:
                 tf.text = bullets[0]
                 for b in bullets[1:]:
                     tf.add_paragraph().text = b
-            img_path = str(slide_data.get("image_path") or "").strip()
-            if img_path and Path(img_path).is_file():
-                slide.shapes.add_picture(img_path, Inches(5.5), Inches(2.0), width=Inches(3.8))
+            img_file = _resolve_slide_image(slide_data, idx)
+            if img_file is not None and img_file.is_file():
+                try:
+                    slide.shapes.add_picture(str(img_file), Inches(5.5), Inches(2.0), width=Inches(3.8))
+                except Exception:
+                    pass
         prs.save(str(dest))
         return dest
     except ImportError:

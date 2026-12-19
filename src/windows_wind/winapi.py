@@ -311,6 +311,29 @@ def get_own_process_pids() -> set[int]:
     return pids
 
 
+def is_taskbar_point(norm_x: float, norm_y: float) -> bool:
+    """Return True when a 0-1000 normalized point falls in the bottom Windows taskbar strip."""
+    try:
+        nx = float(norm_x)
+        ny = float(norm_y)
+    except (TypeError, ValueError):
+        return False
+    return 0.0 <= nx <= 1000.0 and 955.0 <= ny <= 1000.0
+
+
+def is_self_or_desktop_window(fg_info: dict | None) -> bool:
+    """Return True if foreground info is this app or the Windows Desktop (unless an Edit control is focused)."""
+    if not fg_info:
+        return False
+    pid = int(fg_info.get("pid") or 0)
+    title = str(fg_info.get("title") or "")
+    if (pid and pid in get_own_process_pids()) or title == ISLAND_WINDOW_TITLE:
+        return True
+    cls_name = str(fg_info.get("class_name") or "")
+    focus_cls = str(fg_info.get("focus_class") or "")
+    return (cls_name in {"Progman", "WorkerW"} or focus_cls == "SysListView32") and focus_cls != "Edit"
+
+
 def set_clipboard_text(text: str) -> bool:
     """Write Unicode text to the Windows clipboard via Win32 ctypes (CF_UNICODETEXT)."""
     if sys.platform != "win32":
@@ -1049,6 +1072,7 @@ def get_ui_elements(
     max_items: int = 60,
     max_scan: int = 400,
     query: str = "",
+    include_chrome: bool = False,
 ) -> list[dict]:
     """Return interactive UI elements in the active window on the 0-1000 grid."""
     if sys.platform != "win32":
@@ -1221,10 +1245,12 @@ def get_ui_elements(
                     continue
                 if needle and needle not in name.lower():
                     continue
+                is_enabled = True
                 if not pre_filtered:
                     enabled = wintypes.BOOL(1)
                     if fn_get_bool(el_vt[en_idx])(el, ctypes.byref(enabled)) == 0 and not enabled.value:
                         continue
+                    is_enabled = bool(enabled.value)
                     offscreen = wintypes.BOOL(0)
                     if fn_get_bool(el_vt[off_idx])(el, ctypes.byref(offscreen)) == 0 and offscreen.value:
                         continue
@@ -1243,11 +1269,32 @@ def get_ui_elements(
                 gy = round(((cy - top) / sh) * 1000)
                 gw = round((rw / sw) * 1000)
                 gh = round((rh / sh) * 1000)
+                if (
+                    not include_chrome
+                    and needle in {"close", "x"}
+                    and (kind == "TitleBar" or (name.lower() in {"close", "close window", "x"} and gy <= 65 and gx >= 900))
+                ):
+                    continue
+                rx1 = max(0, min(1000, round(((rect.left - left) / sw) * 1000)))
+                ry1 = max(0, min(1000, round(((rect.top - top) / sh) * 1000)))
+                rx2 = max(rx1, min(1000, round(((rect.right - left) / sw) * 1000)))
+                ry2 = max(ry1, min(1000, round(((rect.bottom - top) / sh) * 1000)))
                 key = (name[:40], gx // 5, gy // 5)
                 if key in seen:
                     continue
                 seen.add(key)
-                item = {"name": name[:100], "type": kind, "x": gx, "y": gy, "w": gw, "h": gh}
+                item = {
+                    "name": name[:100],
+                    "type": kind,
+                    "control_type": kind,
+                    "x": gx,
+                    "y": gy,
+                    "w": gw,
+                    "h": gh,
+                    "rect": [rx1, ry1, rx2, ry2],
+                    "center": [gx, gy],
+                    "enabled": is_enabled,
+                }
                 if kind == "SplitButton" or (
                     gw >= 12 and any(tok in name.lower() for tok in ("color", "dropdown", "more"))
                 ):
@@ -1273,4 +1320,6 @@ def get_ui_elements(
         if coinit_hr in (0, 1):
             ole32.CoUninitialize()
     results.sort(key=lambda e: (e["y"] // 18, e["x"]))
+    for idx, item in enumerate(results, 1):
+        item["id"] = idx
     return results

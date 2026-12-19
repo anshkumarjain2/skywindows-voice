@@ -56,6 +56,22 @@ TOOLS = [
         },
     },
     {
+        "name": "click_id",
+        "description": (
+            "Click a UI element by its numeric Set-of-Mark ID from the last get_ui_elements call "
+            "(preferred over raw coordinates when an element ID is known)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "1-based element ID from get_ui_elements"},
+                "button": {"type": "string", "description": "left (default) or right"},
+                "clicks": {"type": "integer", "description": "1 (default) or 2 for double-click"},
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "get_ui_elements",
         "description": (
             "List interactive UI elements (buttons, inputs, links, tabs, list items) in the active window "
@@ -263,6 +279,60 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_update",
+        "description": (
+            "Store or update a verified key/value fact in WorkingMemory for the current task "
+            "(e.g. selected file path, flight price, target date)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "fact key"},
+                "value": {"type": "string", "description": "fact value"},
+            },
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "memory_get",
+        "description": (
+            "Read the current WorkingMemory state (active_goal, verbatim_constraints, plan_steps, "
+            "verified_facts, recent_actions) and its compact snapshot."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "remember_preference",
+        "description": (
+            "Save a persistent key/value user preference (e.g. key='browser', value='Chrome') "
+            "across sessions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "preference key"},
+                "value": {"type": "string", "description": "preference value"},
+            },
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "recall_memory",
+        "description": (
+            "Search persistent user memory (facts, preferences, completed tasks) by keyword query, "
+            "or omit query to retrieve all saved memory."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "optional search query"},
+            },
+        },
+    },
+    {
         "name": "create_folder",
         "description": (
             "Deterministically create a folder (preferred over File Explorer/Desktop right-click). "
@@ -304,9 +374,39 @@ TOOLS = [
         },
     },
     {
+        "name": "read_text_file",
+        "description": (
+            "Read a UTF-8 text file directly without opening an editor. "
+            "Supports 'Desktop', 'Documents', 'Downloads', '~', or full paths."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "file path (e.g. 'Desktop/notes.txt')"},
+                "max_chars": {"type": "integer", "description": "max characters to read (default 12000)"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "write_text_file",
+        "description": (
+            "Write UTF-8 text to a file directly without opening Notepad. "
+            "Supports 'Desktop', 'Documents', 'Downloads', '~', or full paths."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "file path (e.g. 'Desktop/output.txt')"},
+                "content": {"type": "string", "description": "text content to write"},
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
         "name": "get_system_status",
         "description": (
-            "Return exact battery percentage, plugged-in/charging state, active foreground window title "
+            "Return exact battery percentage, plugged-in/charging state, local_datetime, active foreground window title "
             "and process name, and open top-level windows. Prefer this over reading the taskbar visually."
         ),
         "parameters": {
@@ -386,6 +486,10 @@ TOOLS = [
                             "title": {"type": "string"},
                             "bullets": {"type": "array", "items": {"type": "string"}},
                             "image_path": {"type": "string"},
+                            "image_query_or_path": {
+                                "type": "string",
+                                "description": "local image path, URL, or image search query",
+                            },
                         },
                     },
                 },
@@ -400,9 +504,21 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "filename": {"type": "string", "description": "file path (e.g. 'Desktop/report.docx')"},
-                "content": {"type": "string", "description": "document text content"},
+                "content": {"type": "string", "description": "plain document text content"},
+                "title": {"type": "string", "description": "optional document title"},
+                "sections": {
+                    "type": "array",
+                    "description": "optional structured sections",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "heading": {"type": "string"},
+                            "body": {"type": "string"},
+                        },
+                    },
+                },
             },
-            "required": ["filename", "content"],
+            "required": ["filename"],
         },
     },
     {

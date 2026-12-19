@@ -798,10 +798,11 @@ def test_local_date_grounding_and_autonomous_plan_continuation():
     import tempfile
     from pathlib import Path
 
-    expected_date = datetime.now().astimezone().strftime("%A, %B %d, %Y (%Z)")
-    assert local_date_line() == f"Current Local Date: {expected_date}"
-    setup_txt = build_setup("gemini-4-live", None)["setup"]["systemInstruction"]["parts"][0]["text"]
-    assert f"Current Local Date: {expected_date}" in setup_txt
+    fixed_now = datetime.now().astimezone()
+    expected_dt = fixed_now.strftime("%A, %B %d, %Y %I:%M %p (%Z)")
+    assert local_date_line(fixed_now) == f"Current Local Date: {expected_dt}"
+    setup_txt = build_setup("gemini-4-live", None, now=fixed_now)["setup"]["systemInstruction"]["parts"][0]["text"]
+    assert f"Local Date & Time: {expected_dt}" in setup_txt
 
     with tempfile.TemporaryDirectory() as td:
         mem = MemoryStore(path=Path(td) / "mem.json")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from difflib import SequenceMatcher
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import time
 
 from .console import say
 from .docs_tools import build_docx, build_pptx, download_url_to_file
-from .memory import MemoryStore
+from .memory import MemoryStore, WorkingMemory
 from .safety import (
     APP_NAME_RE,
     BLOCKED_COMBOS,
@@ -76,6 +77,7 @@ class Hands:
         self.confirm = confirm
         self.on_failsafe = on_failsafe
         self.memory = memory or MemoryStore()
+        self.working_memory: WorkingMemory = self.memory.working_memory
         self.screen = screen
         self.pg = None
         self._own_pids: set[int] = get_own_process_pids()
@@ -83,6 +85,8 @@ class Hands:
         self._last_opened: tuple[str, float] = ("", 0.0)
         self._select_all_at: float = 0.0
         self._expected_window: str = ""
+        self._checked_pv_title: str = ""
+        self._last_ui_elements: list[dict] = []
         if not dry_run and sys.platform == "win32":
             self._ensure_pg()
 
@@ -120,9 +124,14 @@ class Hands:
         clean_args = args if isinstance(args, dict) else {}
         try:
             if name == "stop_action":
-                return await fn(clean_args)
-            async with self._exec_lock:
-                return await fn(clean_args)
+                res = await fn(clean_args)
+            else:
+                async with self._exec_lock:
+                    res = await fn(clean_args)
+            if isinstance(res, dict):
+                outcome = str(res.get("error") or ("ok" if res.get("ok", True) else "failed"))
+                self.working_memory.record_action(name, outcome)
+            return res
         except Exception as exc:
             fs_exc = getattr(self.pg, "FailSafeException", None)
             if fs_exc is not None and isinstance(exc, fs_exc):
@@ -148,6 +157,37 @@ class Hands:
             return
         self._ensure_pg().click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
 
+    def _check_click_target_sync(self) -> dict | None:
+        """Reject raw clicks on Wind's own window or when foreground mismatches _expected_window."""
+        if sys.platform != "win32":
+            return None
+        info = get_foreground_window_info()
+        title = info.get("title", "")
+        pid = int(info.get("pid", 0))
+        cls_name = info.get("class_name", "")
+        if pid in self._own_pids or title == ISLAND_WINDOW_TITLE:
+            return {
+                "ok": False,
+                "error": "self_terminal_focused",
+                "foreground_window": title or info.get("process_name", ""),
+                "hint": "Focus the target application first with focus_window before clicking.",
+            }
+        if self._expected_window:
+            if cls_name in {"Progman", "WorkerW", "Shell_TrayWnd"}:
+                return None
+            if self._expected_window.lower() not in title.lower():
+                return {
+                    "ok": False,
+                    "error": "unexpected_foreground_window",
+                    "expected_window": self._expected_window,
+                    "foreground_window": title,
+                    "hint": (
+                        f"Foreground window {title!r} does not match expected "
+                        f"{self._expected_window!r}. Call focus_window first."
+                    ),
+                }
+        return None
+
     async def _do_click(self, a: dict) -> dict:
         px, py = self._px(a)
         raw_btn = a.get("button")
@@ -158,6 +198,9 @@ class Hands:
         clicks = min(max(int(1 if raw_clicks is None else raw_clicks), 1), 3)
         self._log(f"click {button} x{clicks} at ({px}, {py})")
         if not self.dry_run:
+            blocked = await asyncio.to_thread(self._check_click_target_sync)
+            if blocked is not None:
+                return blocked
             await asyncio.to_thread(self._click_sync, px, py, button, clicks)
             fg = await asyncio.to_thread(get_foreground_window_title)
             return {
@@ -186,10 +229,56 @@ class Hands:
         query = str(a.get("query", "")).strip()
         self._log(f"read UI elements{f' ({query!r})' if query else ''}")
         if self.dry_run:
+            self._last_ui_elements = []
             return {"active_window": "", "elements": []}
         rect = (self.left, self.top, self.width, self.height)
         els = await asyncio.to_thread(get_ui_elements, rect, 60, 1500, query)
+        self._last_ui_elements = list(els)
         return {"active_window": await asyncio.to_thread(get_foreground_window_title), "elements": els}
+
+    async def _do_click_id(self, a: dict) -> dict:
+        try:
+            target_id = int(a.get("id", 0))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "unknown_element_id"}
+        raw_btn = a.get("button")
+        button = str("left" if raw_btn is None else raw_btn).strip().lower() or "left"
+        if button not in {"left", "right"}:
+            return {"ok": False, "error": "button must be left or right"}
+        raw_clicks = a.get("clicks")
+        clicks = min(max(int(1 if raw_clicks is None else raw_clicks), 1), 2)
+
+        target = next((el for el in self._last_ui_elements if el.get("id") == target_id), None)
+        if target is None and not any("id" in el for el in self._last_ui_elements):
+            if 1 <= target_id <= len(self._last_ui_elements):
+                target = self._last_ui_elements[target_id - 1]
+        if target is None:
+            return {"ok": False, "error": "unknown_element_id", "id": target_id}
+
+        ename = str(target.get("name", "")).strip()
+        if ename and DESTRUCTIVE_ELEMENT_RE.search(ename):
+            if not await self.confirm(f"click {ename}"):
+                return {"ok": False, "error": "the user declined"}
+
+        if "x" in target and "y" in target:
+            px, py = self._px(target)
+        elif isinstance(target.get("center"), (list, tuple)) and len(target["center"]) >= 2:
+            px, py = self._px({"x": target["center"][0], "y": target["center"][1]})
+        else:
+            return {"ok": False, "error": "unknown_element_id", "id": target_id}
+
+        self._log(f"click id #{target_id}" + (f" ({ename!r})" if ename else ""))
+        if self.dry_run:
+            return {"ok": True, "result": "ok", "action": f"click_id:{target_id}", "clicked": target}
+        await asyncio.to_thread(self._click_sync, px, py, button, clicks)
+        fg = await asyncio.to_thread(get_foreground_window_title)
+        return {
+            "ok": True,
+            "result": "ok",
+            "action": f"click_id:{target_id}",
+            "clicked": target,
+            "foreground_window": fg,
+        }
 
     @staticmethod
     def match_ui_element(elements: list[dict], query: str, index: int = 1, kind: str = "") -> dict | None:
@@ -410,6 +499,9 @@ class Hands:
         low_fg = fg.lower()
         if not any(app in low_fg for app in ("word", "excel", "powerpoint")):
             return None
+        if fg == self._checked_pv_title and "protected view" not in low_fg and "read-only" not in low_fg:
+            return None
+        self._checked_pv_title = fg
         rect = (self.left, self.top, self.width, self.height)
         els = get_ui_elements(rect, 30, 200, "Edit")
         for el in els:
@@ -445,7 +537,7 @@ class Hands:
 
     def _type_sync(self, text: str, enter: bool) -> None:
         if text:
-            if sys.platform == "win32" and len(text) > 200 and "\t" not in text:
+            if sys.platform == "win32" and len(text) > 25 and "\t" not in text:
                 prev = get_clipboard_info()
                 prev_text = prev.get("preview") if prev.get("format") == "text" and int(prev.get("length", 0)) <= 120 else None
                 if set_clipboard_text(text):
@@ -673,6 +765,34 @@ class Hands:
             self._log(f"remember: {fact}")
         return res
 
+    async def _do_memory_update(self, a: dict) -> dict:
+        key = str(a.get("key", "")).strip()
+        value = str(a.get("value", "")).strip()
+        res = self.working_memory.set_fact(key, value)
+        if res.get("ok"):
+            self._log(f"working memory: {key}={value}")
+        return res
+
+    async def _do_memory_get(self, _a: dict) -> dict:
+        self._log("get working memory")
+        data = self.working_memory.to_dict()
+        data["ok"] = True
+        data["snapshot_prompt"] = self.working_memory.snapshot_prompt()
+        return data
+
+    async def _do_remember_preference(self, a: dict) -> dict:
+        key = str(a.get("key", "")).strip()
+        value = str(a.get("value", "")).strip()
+        res = self.memory.remember_preference(key, value)
+        if res.get("ok"):
+            self._log(f"preference: {key}={value}")
+        return res
+
+    async def _do_recall_memory(self, a: dict) -> dict:
+        query = str(a.get("query", "")).strip()
+        self._log(f"recall memory{f' ({query!r})' if query else ''}")
+        return self.memory.recall_memory(query)
+
     @staticmethod
     def _resolve_path(raw: str) -> Path:
         """Resolve Desktop/Documents/Downloads/~ aliases safely."""
@@ -746,10 +866,89 @@ class Hands:
         entries = await asyncio.to_thread(_scan)
         return {"ok": True, "action": "list_directory", "path": str(target), "entries": entries}
 
+    async def _do_read_text_file(self, a: dict) -> dict:
+        raw = str(a.get("path", "")).strip()
+        if not raw:
+            return {"ok": False, "error": "path is required"}
+        try:
+            max_chars = min(max(int(a.get("max_chars", 12000)), 100), 50000)
+        except (TypeError, ValueError):
+            max_chars = 12000
+        target = self._resolve_path(raw)
+        self._log(f"read text file {target}")
+        if self.dry_run:
+            return {"ok": True, "path": str(target), "content": "", "truncated": False, "length": 0}
+        if not target.is_file():
+            return {"ok": False, "error": f"file not found: {target}"}
+        try:
+            ext = target.suffix.lower()
+            if ext in {".docx", ".pptx"}:
+                import xml.etree.ElementTree as ET
+                import zipfile
+
+                def _read_office() -> str:
+                    parts: list[str] = []
+                    with zipfile.ZipFile(target) as zf:
+                        if ext == ".docx":
+                            names = ["word/document.xml"]
+                        else:
+                            names = sorted(
+                                n for n in zf.namelist()
+                                if n.startswith("ppt/slides/slide") and n.endswith(".xml")
+                            )
+                        for xml_name in names:
+                            if xml_name not in zf.namelist():
+                                continue
+                            root = ET.fromstring(zf.read(xml_name))
+                            texts = [t.text for t in root.iter() if t.tag.endswith("}t") and t.text]
+                            if texts:
+                                parts.append(" ".join(texts) if ext == ".pptx" else "\n".join(texts))
+                    return "\n".join(parts)
+
+                text = await asyncio.to_thread(_read_office)
+            else:
+                text = await asyncio.to_thread(target.read_text, "utf-8", "replace")
+            full_len = len(text)
+            truncated = full_len > max_chars
+            return {
+                "ok": True,
+                "action": "read_text_file",
+                "path": str(target),
+                "content": text[:max_chars],
+                "truncated": truncated,
+                "length": full_len,
+            }
+        except OSError as exc:
+            return {"ok": False, "error": str(exc), "path": str(target)}
+
+    async def _do_write_text_file(self, a: dict) -> dict:
+        raw = str(a.get("path", "")).strip()
+        if not raw:
+            return {"ok": False, "error": "path is required"}
+        content = str(a.get("content", ""))
+        dest = self._resolve_path(raw)
+        self._log(f"write text file {dest} ({len(content)} chars)")
+        if self.dry_run:
+            return {"ok": True, "path": str(dest), "length": len(content)}
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(dest.write_text, content, "utf-8")
+            return {"ok": True, "action": "write_text_file", "path": str(dest), "length": len(content)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc), "path": str(dest)}
+
     async def _do_get_system_status(self, _a: dict) -> dict:
         self._log("get system status")
+        local_dt = datetime.now().astimezone().strftime("%A, %B %d, %Y %I:%M %p (%Z)")
         if self.dry_run:
-            return {"ok": True, "battery_percent": None, "plugged_in": None, "foreground_window": "", "windows": []}
+            return {
+                "ok": True,
+                "battery_percent": None,
+                "plugged_in": None,
+                "local_datetime": local_dt,
+                "foreground_window": "",
+                "windows": [],
+            }
 
         def _collect() -> dict:
             power = get_system_power_status()
@@ -773,6 +972,7 @@ class Hands:
                 "battery_percent": power["battery_percent"],
                 "plugged_in": power["plugged_in"],
                 "charging": power["charging"],
+                "local_datetime": datetime.now().astimezone().strftime("%A, %B %d, %Y %I:%M %p (%Z)"),
                 "foreground_window": fg["title"],
                 "foreground_process": fg["process_name"],
                 "open_windows": wins,
@@ -863,13 +1063,18 @@ class Hands:
         raw_fn = str(a.get("filename", "")).strip() or "Desktop/document.docx"
         if not raw_fn.lower().endswith(".docx"):
             raw_fn += ".docx"
-        content = str(a.get("content", ""))
+        content = str(a.get("content") or "")
+        title = str(a.get("title") or "").strip()
+        raw_sections = a.get("sections")
+        sections = raw_sections if isinstance(raw_sections, list) else None
         dest = self._resolve_path(raw_fn)
         self._log(f"create word doc {dest} ({len(content)} chars)")
         if self.dry_run:
             return {"ok": True, "path": str(dest), "length": len(content)}
         try:
-            saved = await asyncio.to_thread(build_docx, dest, content)
+            saved = await asyncio.to_thread(
+                build_docx, dest, content=content, title=title, sections=sections
+            )
             if sys.platform == "win32":
                 await asyncio.to_thread(os.startfile, str(saved))
             return {"ok": True, "action": "create_word_doc", "path": str(saved), "length": len(content)}

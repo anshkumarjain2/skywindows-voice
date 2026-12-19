@@ -78,6 +78,76 @@ class Screen:
         img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
         return buf.getvalue(), img.convert("L").resize((64, 36), Image.NEAREST)
 
+    @staticmethod
+    def annotate_som(jpeg_bytes_or_img, elements):
+        """Draw numbered [1], [2], ... Set-of-Mark badges on interactive UIA elements."""
+        if not elements:
+            return jpeg_bytes_or_img
+
+        from PIL import Image, ImageDraw
+
+        is_bytes = isinstance(jpeg_bytes_or_img, (bytes, bytearray, memoryview))
+        if is_bytes:
+            img = Image.open(io.BytesIO(jpeg_bytes_or_img)).convert("RGB")
+        else:
+            img = jpeg_bytes_or_img.copy().convert("RGB")
+
+        w, h = img.size
+        d = ImageDraw.Draw(img, "RGBA")
+
+        for idx_default, el in enumerate(elements, 1):
+            if not isinstance(el, dict):
+                continue
+            badge_id = el.get("id", idx_default)
+            box = el.get("bbox") or el.get("rect")
+            if isinstance(box, (list, tuple)) and len(box) == 4:
+                bx1, by1, bx2, by2 = (float(v) for v in box)
+                if el.get("coord_space") == "pixel" or max(bx1, by1, bx2, by2) > 1000:
+                    px1, py1, px2, py2 = round(bx1), round(by1), round(bx2), round(by2)
+                else:
+                    px1 = round(bx1 / 1000.0 * (w - 1))
+                    py1 = round(by1 / 1000.0 * (h - 1))
+                    px2 = round(bx2 / 1000.0 * (w - 1))
+                    py2 = round(by2 / 1000.0 * (h - 1))
+            elif "x" in el and "y" in el:
+                cx = float(el["x"])
+                cy = float(el["y"])
+                ew = float(el.get("w", 24))
+                eh = float(el.get("h", 24))
+                px1 = round((cx - ew / 2.0) / 1000.0 * (w - 1))
+                py1 = round((cy - eh / 2.0) / 1000.0 * (h - 1))
+                px2 = round((cx + ew / 2.0) / 1000.0 * (w - 1))
+                py2 = round((cy + eh / 2.0) / 1000.0 * (h - 1))
+            else:
+                continue
+
+            px1 = max(0, min(w - 2, px1))
+            py1 = max(0, min(h - 2, py1))
+            px2 = max(px1 + 1, min(w - 1, px2))
+            py2 = max(py1 + 1, min(h - 1, py2))
+
+            d.rectangle((px1, py1, px2, py2), outline=(255, 175, 0, 220), width=1)
+            label = f"[{badge_id}]"
+            tw = max(16, len(label) * 6 + 4)
+            th = 12
+            bx = max(0, min(w - tw - 1, px1))
+            by = max(0, min(h - th - 1, py1 - th if py1 >= th else py1))
+            d.rectangle((bx, by, bx + tw, by + th), fill=(15, 15, 15, 225), outline=(255, 175, 0, 255))
+            d.text((bx + 2, by + 1), label, fill=(255, 230, 80, 255))
+
+        if is_bytes:
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
+            return buf.getvalue()
+        return img
+
+    def frame_with_som(self, cursor_fn=None, elements=None):
+        """Return (jpeg bytes with optional SoM badges, 64x36 grayscale thumbnail)."""
+        jpeg, thumb = self.frame(cursor_fn=cursor_fn)
+        if jpeg is None or not elements:
+            return jpeg, thumb
+        return self.annotate_som(jpeg, elements), thumb
+
     def crop_region(self, norm_x: float, norm_y: float, norm_w: float, norm_h: float) -> bytes | None:
         """Capture a high-resolution JPEG crop of a normalized 0-1000 screen region."""
         from PIL import Image
