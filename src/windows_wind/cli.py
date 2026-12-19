@@ -51,6 +51,11 @@ def main() -> int:
     p.add_argument("--push-to-talk", "--ptt", action="store_true", help="require holding F9 to talk")
     p.add_argument("--headphones", action="store_true", help="allow full-duplex mic while speaking")
     p.add_argument("--no-ui", action="store_true", help="disable the Dynamic Island floating HUD")
+    p.add_argument(
+        "--show-in-capture",
+        action="store_true",
+        help="allow the Dynamic Island HUD to appear in screen recordings (OBS, Loom, etc.)",
+    )
     p.add_argument("--mute", action="store_true", help="do not play the model's voice (read the text instead)")
     args = p.parse_args()
     if sys.platform != "win32" and not args.dry_run:

@@ -239,6 +239,7 @@ async def amain(args) -> int:
         "on_toggle_pause": toggle_pause,
         "on_toggle_headphones": toggle_headphones,
         "model_name": args.model,
+        "show_in_capture": bool(getattr(args, "show_in_capture", False)) or None,
     }
     island_params = inspect.signature(DynamicIsland.__init__).parameters
     if "on_cancel" in island_params or any(

@@ -117,6 +117,7 @@ class DynamicIsland:
         on_toggle_headphones: Callable[[], None] | None = None,
         model_name: str = "gemini-4-live",
         on_cancel: Callable[[], None] | None = None,
+        show_in_capture: bool | None = None,
     ) -> None:
         self.screen_rect = screen_rect
         self.on_toggle_mode = on_toggle_mode
@@ -126,6 +127,8 @@ class DynamicIsland:
         self.on_toggle_headphones = on_toggle_headphones
         self.model_name = model_name
         self.on_cancel = on_cancel
+        env_show = os.environ.get("WIND_SHOW_IN_CAPTURE", "").strip().lower() in {"1", "true", "yes"}
+        self.show_in_capture = env_show if show_in_capture is None else bool(show_in_capture)
 
         self._lock = threading.Lock()
         self._state = "connecting"
@@ -525,10 +528,11 @@ class DynamicIsland:
                 return
 
             self._hwnd = int(hwnd)
-            try:
-                user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
-            except Exception:
-                pass
+            if not self.show_in_capture:
+                try:
+                    user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
+                except Exception:
+                    pass
 
             self._render_and_present(hwnd, user32, gdi32, wintypes, BLENDFUNCTION, BITMAPINFOHEADER)
             user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
