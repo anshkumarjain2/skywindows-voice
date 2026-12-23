@@ -16,11 +16,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .audio import pcm_level
 from .console import say
-from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, LIVE_FRAME_GAP, LIVE_HEARTBEAT_GAP, MIC_RATE, MIN_FRAME_GAP
+from .constants import ACTION_FRAME_GAP, ACTIVE_WINDOW, MIC_RATE, MIN_FRAME_GAP
 from .island import NoopIsland
 from .prompt import render_system_prompt
 from .safety import HOTKEY_ALIASES
 from .screen import ChangeGate
+from .speech import CONTINUES, END_SILENCE, INTERRUPTS, SPEECH, SpeechDetector
 from .tools import TOOLS
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ def build_setup(
 ) -> dict:
     gen_cfg: dict = {"responseModalities": ["AUDIO"]}
     lower_model = model.lower()
-    if "gemini-4" in lower_model or "gemini-3" in lower_model:
+    if ("gemini-4" in lower_model or "gemini-3" in lower_model) and "gemini-3.8" not in lower_model:
         thinking = os.getenv("GEMINI_THINKING_LEVEL", "MINIMAL").strip().upper() or "MINIMAL"
         gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking}
     dt = now if now is not None else datetime.now().astimezone()
@@ -80,10 +81,18 @@ def build_setup(
             "model": model if model.startswith("models/") else f"models/{model}",
             "generationConfig": gen_cfg,
             "systemInstruction": {"parts": [{"text": sys_prompt}]},
-            "tools": [{"functionDeclarations": TOOLS}],
+            "tools": [{"functionDeclarations": [
+                # make the model wait for each result instead of talking on and clicking again
+                {**t, "behavior": "BLOCKING"} if "gemini-4" in lower_model else t for t in TOOLS
+            ]}],
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
-            "realtimeInputConfig": {"activityHandling": "START_OF_ACTIVITY_INTERRUPTS"},
+            "realtimeInputConfig": {
+                "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
+                # Turns are marked here (activityStart / activityEnd), so only one side decides
+                # when you have stopped speaking.
+                "automaticActivityDetection": {"disabled": True},
+            },
             # Without these, audio + video sessions end after about 2 minutes.
             "contextWindowCompression": {"slidingWindow": {}},
             "sessionResumption": {"handle": handle} if handle else {},
@@ -216,6 +225,7 @@ class Session:
         self._acting = False
         self._model_responding = False
         self._user_speaking = False
+        self._turn_open = False  # between activityStart and activityEnd
         self._turn_action_counts: dict[tuple[str, str], int] = {}
         self._turn_history: list[tuple[tuple[str, str], object]] = []
         self._last_4_calls: deque[dict] = deque(maxlen=4)
@@ -495,6 +505,10 @@ class Session:
             return
         await self._send(self._build_continuation_message(done_n, total_n, next_step, working_memory))
 
+    def _forget_press(self) -> None:
+        if getattr(self.hands, "pressed_at", None):
+            self.hands.pressed_at = None
+
     def _reset_turn_state(self) -> None:
         self.cancel_event.clear()
         self._plan_continue_count = 0
@@ -585,14 +599,26 @@ class Session:
             "audio": {"data": base64.b64encode(chunk).decode(), "mimeType": f"audio/pcm;rate={MIC_RATE}"}
         }})
 
+    async def _begin_turn(self) -> None:
+        if not self._turn_open:
+            self._turn_open = True
+            await self._send({"realtimeInput": {"activityStart": {}}})
+
+    async def _end_turn(self) -> None:
+        if self._turn_open:
+            self._turn_open = False
+            await self._send({"realtimeInput": {"activityEnd": {}}})
+
     async def _flush_speech_onset(
         self, preroll: deque[bytes], chunk: bytes, lvl: float, subtitle: str = ""
     ) -> None:
         self._user_speaking = True
+        self._forget_press()
         self._reset_turn_state()
         self.shared.touch()
         self.frame_now.set()
         self.island.set_state("listening", subtitle, level=lvl)
+        await self._begin_turn()
         for pre in preroll:
             await self._send_audio(pre)
         preroll.clear()
@@ -604,6 +630,7 @@ class Session:
         was_talking = False
         preroll: deque[bytes] = deque(maxlen=18)  # ~360 ms pre-speech buffer
         noise_floor = 0.007
+        detector = SpeechDetector()
         speech_hits = 0
         hangover_until = 0.0
         barge_grace_until = 0.0
@@ -613,7 +640,7 @@ class Session:
             talking = self.shared.talking
             if not talking:
                 if was_talking:
-                    await self._send({"realtimeInput": {"audioStreamEnd": True}})
+                    await self._end_turn()
                     self.shared.touch()
                     self.island.set_level(0.0)
                 was_talking = False
@@ -625,25 +652,37 @@ class Session:
 
             now = time.monotonic()
             lvl = pcm_level(chunk)
+            voice = detector.score(chunk)
             # Suppress speaker echo and mid-action noise, but allow deliberate voice barge-in ("stop"/"cancel").
             speaker_busy = not self.shared.full_duplex and getattr(self.speaker, "is_playing", False)
             guarded = (speaker_busy or (self.shared.vad_gate and self._acting)) and now >= barge_grace_until
             if guarded:
                 barge_thresh = max(0.032, noise_floor * 3.8)
                 strong_barge = max(0.08, barge_thresh * 2.0)
-                if lvl >= strong_barge:
-                    speech_hits = max(speech_hits + 1, 2)
-                elif lvl >= barge_thresh:
-                    speech_hits += 1
+                if voice is not None and not speaker_busy:
+                    # Acting, not talking: your normal voice is enough to cut in (about 120 ms of it).
+                    speech_hits = speech_hits + 1 if voice >= INTERRUPTS else 0
+                    preroll.append(chunk)
+                    interrupt = speech_hits >= 6
                 else:
-                    speech_hits = 0
-                    if speaker_busy:
+                    if voice is not None and voice < SPEECH:
+                        speech_hits = 0  # loud noise from the speakers, not speech
                         preroll.clear()
-                    else:
-                        noise_floor = min(0.030, max(0.004, noise_floor * 0.96 + lvl * 0.04))
+                    elif lvl >= strong_barge:
+                        speech_hits = max(speech_hits + 1, 2)
+                    elif lvl >= barge_thresh:
+                        speech_hits += 1
                         preroll.append(chunk)
+                    else:
+                        speech_hits = 0
+                        if speaker_busy:
+                            preroll.clear()
+                        else:
+                            noise_floor = min(0.030, max(0.004, noise_floor * 0.96 + lvl * 0.04))
+                            preroll.append(chunk)
+                    interrupt = speech_hits >= 2
 
-                if speech_hits >= 2:
+                if interrupt:
                     self.cancel_current()
                     await self._flush_speech_onset(preroll, chunk, lvl, "Interrupted — listening")
                     was_talking = True
@@ -651,10 +690,8 @@ class Session:
                     hangover_until = now + 0.65
                     barge_grace_until = now + 0.45
                 else:
-                    if lvl >= barge_thresh:
-                        preroll.append(chunk)
                     if was_talking:
-                        await self._send({"realtimeInput": {"audioStreamEnd": True}})
+                        await self._end_turn()
                         self.island.set_level(0.0)
                     was_talking = False
                     self._user_speaking = False
@@ -671,16 +708,26 @@ class Session:
                 self.island.set_level(lvl)
                 if not was_talking:
                     self._user_speaking = True
+                    self._forget_press()
                     self._reset_turn_state()
                     self.shared.touch()
                     self.frame_now.set()
+                    await self._begin_turn()
                 await self._send_audio(chunk)
                 was_talking = True
                 continue
 
+            if voice is not None:
+                if voice >= (CONTINUES if was_talking else SPEECH):
+                    speech_hits += 1
+                    hangover_until = now + END_SILENCE
+                else:
+                    speech_hits = 0
             thresh = max(0.014, noise_floor * 2.1)
             strong = max(0.024, noise_floor * 3.0)
-            if lvl >= strong:
+            if voice is not None:
+                pass
+            elif lvl >= strong:
                 speech_hits = 2
                 hangover_until = now + 0.65
             elif lvl >= thresh:
@@ -695,7 +742,7 @@ class Session:
                 if now < hangover_until:
                     await self._send_audio(chunk)
                 else:
-                    await self._send({"realtimeInput": {"audioStreamEnd": True}})
+                    await self._end_turn()
                     self.shared.touch()
                     self.island.set_level(0.0)
                     was_talking = False
@@ -710,6 +757,11 @@ class Session:
                 preroll.append(chunk)
 
     # -- outgoing: screen frames
+    async def _pace_frame(self) -> None:
+        """Wait until another picture may be sent (zooms and post-action frames count too)."""
+        await asyncio.sleep(max(0.0, MIN_FRAME_GAP - (time.monotonic() - self._last_frame)))
+        self._last_frame = time.monotonic()
+
     async def _send_frame(self, force: bool, *, bypass_gate: bool = False) -> bool:
         async with self._frame_lock:
             min_gap = ACTION_FRAME_GAP if force else MIN_FRAME_GAP
@@ -728,6 +780,7 @@ class Session:
                 return False
             if prev_last is not None and changed:
                 self._on_screen_changed()
+            await self._pace_frame()
             await self._send({"realtimeInput": {
                 "video": {"data": base64.b64encode(jpeg).decode(), "mimeType": "image/jpeg"}
             }})
@@ -735,29 +788,16 @@ class Session:
             return True
 
     async def _video(self) -> None:
+        """Send the screen when it is needed (you start speaking), not as a continuous stream.
+
+        Streaming it made Google fall 5-30 seconds behind and drop the connection. Screenshots after
+        each action are sent by the tool loop.
+        """
         await self.ready.wait()
-        last_heartbeat = time.monotonic()
         while True:
-            is_active = self._acting or self.shared.talking or time.monotonic() < self.shared.active_until
-            if not is_active:
-                await self.frame_now.wait()
-                self.frame_now.clear()
-                await self._send_frame(force=False, bypass_gate=True)
-                last_heartbeat = time.monotonic()
-                continue
-            try:
-                await asyncio.wait_for(self.frame_now.wait(), timeout=LIVE_FRAME_GAP)
-                self.frame_now.clear()
-                # Speech onset: send one paced frame so Gemini sees current focus/UI immediately.
-                await self._send_frame(force=False, bypass_gate=True)
-                last_heartbeat = time.monotonic()
-            except asyncio.TimeoutError:
-                # Continuous live stream (change-gated, with periodic heartbeat, paused while Wind is speaking/responding).
-                if not self._model_responding and not getattr(self.speaker, "is_playing", False):
-                    now = time.monotonic()
-                    heartbeat_due = (now - last_heartbeat) >= LIVE_HEARTBEAT_GAP
-                    if await self._send_frame(force=False, bypass_gate=heartbeat_due):
-                        last_heartbeat = now
+            await self.frame_now.wait()
+            self.frame_now.clear()
+            await self._send_frame(force=False, bypass_gate=True)
 
     # -- tool calls
     @staticmethod
@@ -1099,6 +1139,7 @@ class Session:
             if isinstance(result, dict) and "_zoom_jpeg" in result:
                 zoom_bytes = result.pop("_zoom_jpeg")
                 if zoom_bytes:
+                    await self._pace_frame()
                     await self._send({"realtimeInput": {
                         "video": {"data": base64.b64encode(zoom_bytes).decode(), "mimeType": "image/jpeg"}
                     }})
@@ -1184,6 +1225,7 @@ class Session:
                     if diff_val >= self.gate.threshold or step == 4:
                         changed = pre_thumb is not None and diff_val >= self.gate.threshold
                         self.gate.last = thumb
+                        await self._pace_frame()
                         await self._send({"realtimeInput": {
                             "video": {"data": base64.b64encode(jpeg).decode(), "mimeType": "image/jpeg"}
                         }})
@@ -1205,7 +1247,7 @@ class Session:
                             "foreground_window": fg_title,
                             "screen_changed": changed,
                         }
-                        if not changed and "error" not in last_resp:
+                        if not changed and "error" not in last_resp and last_resp.get("result") not in ("pressed", "already_pressed"):
                             last_resp["warning"] = (
                                 "screen did not change; do NOT claim success — try another control or strategy"
                             )

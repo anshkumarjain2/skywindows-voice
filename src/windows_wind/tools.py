@@ -534,4 +534,20 @@ TOOLS = [
         },
     },
 ]
+
+
+def _mark_tool(name: str, description: str, numbers: tuple) -> dict:
+    props = {n: {"type": "number", "description": "0-1000 screen grid"} for n in numbers}
+    if numbers:
+        props["label"] = {"type": "string", "description": "a few words shown next to the mark"}
+    return {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": props, "required": list(numbers)}}
+
+
+TOOLS += [
+    _mark_tool("point_at", "Circle a spot on the user's screen with a label, to show or explain without clicking.", ("x", "y")),
+    _mark_tool("draw_box", "Draw a labelled box around an area of the user's screen (top-left x1,y1 to bottom-right x2,y2).", ("x1", "y1", "x2", "y2")),
+    _mark_tool("clear_marks", "Remove the circles and boxes you drew.", ()),
+]
+
 TOOL_NAMES = {t["name"] for t in TOOLS}

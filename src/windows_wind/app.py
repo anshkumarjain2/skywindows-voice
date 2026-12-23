@@ -10,6 +10,7 @@ from .audio import Mic, Speaker
 from .console import ApprovalState, make_confirmer, say
 from .constants import VK_CONTROL, VK_MENU, VK_Q, VK_STOP, VK_TALK, WS_URL
 from .hands import Hands
+from .overlay import Overlay
 from .island import DynamicIsland, NoopIsland
 from .live import Rotate, Session, Shared
 from .screen import Screen
@@ -86,6 +87,8 @@ async def connect_loop(
                 WS_URL, additional_headers={"x-goog-api-key": key}, max_size=None,
                 ping_interval=20, ping_timeout=25, open_timeout=15,
             ) as ws:
+                while not mic_q.empty():  # do not replay speech from before a reconnect
+                    mic_q.get_nowait()
                 session = Session(
                     ws, shared, screen, hands, speaker, mic_q, args.model,
                     island=island, ready_hint=ready_hint,
@@ -251,6 +254,10 @@ async def amain(args) -> int:
     island.set_headphones(shared.full_duplex)
     island.start()
 
+    overlay = Overlay(screen.rect)
+    if not args.dry_run:
+        overlay.start()
+
     approval = ApprovalState()
     shared.approval = approval
     hands = Hands(
@@ -259,6 +266,7 @@ async def amain(args) -> int:
         make_confirmer(island, approval=approval),
         on_failsafe=shared.stop.set,
         screen=screen,
+        overlay=overlay,
     )
     mic = Mic()
     mic_q: asyncio.Queue = asyncio.Queue(maxsize=200)
@@ -288,3 +296,4 @@ async def amain(args) -> int:
         mic.stop()
         speaker.stop()
         island.stop()
+        overlay.stop()

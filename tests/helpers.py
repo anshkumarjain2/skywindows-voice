@@ -81,7 +81,7 @@ def sent_kinds(ws: FakeWS) -> list[str]:
             ri = m["realtimeInput"]
             kinds.append(
                 "audio" if "audio" in ri else "video" if "video" in ri
-                else "audioEnd" if "audioStreamEnd" in ri else "other"
+                else "audioEnd" if "activityEnd" in ri else "other"
             )
     return kinds
 

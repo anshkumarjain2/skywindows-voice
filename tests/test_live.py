@@ -1,10 +1,29 @@
 import asyncio
 import base64
 
+import pytest
+
+from windows_wind import live
+from windows_wind.audio import pcm_level
 from windows_wind.hands import OK, Hands
 from windows_wind.live import Rotate, Session, Shared, build_setup
+from windows_wind.speech import SpeechDetector as RealDetector
 from windows_wind.tools import TOOLS
 from helpers import Confirm, FakeScreen, FakeSpeaker, FakeWS, run, sent_kinds
+
+
+class LoudIsSpeech:
+    """Stands in for the speech model: the tests' loud tone counts as a voice."""
+
+    def score(self, pcm):
+        return 1.0 if pcm_level(pcm) > 0.3 else 0.0
+
+
+@pytest.fixture(autouse=True)
+def fake_detector(monkeypatch):
+    monkeypatch.setattr(live, "SpeechDetector", LoudIsSpeech)
+    for gap in ("MIN_FRAME_GAP", "ACTION_FRAME_GAP"):  # tests need not wait out the screenshot rate limit
+        monkeypatch.setattr(live, gap, 0.0)
 
 
 def make_session(script):
@@ -833,3 +852,9 @@ def test_local_date_grounding_and_autonomous_plan_continuation():
     assert Session._is_stop_or_correction_intent("stop") is True
     assert Session._is_stop_or_correction_intent("wind stop") is True
     assert Session._is_stop_or_correction_intent("no do that instead") is True
+
+
+def test_the_real_speech_model_rejects_silence_and_a_loud_click():
+    detector = RealDetector()
+    for chunk in [b"\x00\x00" * 320] * 10 + [b"\x00\x60" * 320] * 2 + [b"\x00\x00" * 320] * 10:
+        assert detector.score(chunk) < 0.5

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from difflib import SequenceMatcher
+import math
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,13 @@ from .winapi import (
     send_mouse_click,
     send_mouse_drag,
     send_mouse_move,
+    get_cursor_position,
+    invoke_at,
+    focused_non_text_control,
+    text_control,
+    focus_is_at,
+    click_through_island,
+    UIA_EDIT,
     send_unicode_text,
     set_clipboard_image_dib,
     set_clipboard_text,
@@ -71,6 +79,7 @@ class Hands:
         on_failsafe=None,
         memory: MemoryStore | None = None,
         screen=None,
+        overlay=None,
     ) -> None:
         self.left, self.top, self.width, self.height = rect
         self.dry_run = dry_run
@@ -79,6 +88,11 @@ class Hands:
         self.memory = memory or MemoryStore()
         self.working_memory: WorkingMemory = self.memory.working_memory
         self.screen = screen
+        self.overlay = overlay
+        self.last_click: tuple[int, int] | None = None
+        self.pressed_at: tuple[int, int] | None = None  # named control just pressed
+        self.pressed_info: tuple[str, float] = ("", 0.0)
+        self.clicked_when = 0.0
         self.pg = None
         self._own_pids: set[int] = get_own_process_pids()
         self._exec_lock = asyncio.Lock()
@@ -152,10 +166,72 @@ class Hands:
     def _log(self, text: str) -> None:
         say(f"  {'[dry-run] ' if self.dry_run else ''}{text}")
 
-    def _click_sync(self, px: int, py: int, button: str, clicks: int) -> None:
-        if sys.platform == "win32" and send_mouse_click(px, py, button, clicks):
-            return
-        self._ensure_pg().click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
+    def _click_sync(self, px: int, py: int, button: str, clicks: int, name: str = "") -> str | None:
+        self.last_click = (px, py)
+        single = button == "left" and clicks == 1
+        was, when = self.pressed_info
+        if (single and self.pressed_at and math.dist(self.pressed_at, (px, py)) <= 8
+                and (not name or name == was) and time.monotonic() - when < 10):
+            self.pressed_at = None  # held back once; asking again goes through
+            self._log("not pressed twice: that control was just pressed")
+            return "held"
+        self.clicked_when = time.monotonic()
+        # text boxes may be clicked again freely
+        keypad = name.isdigit() or name.lower() in {"zero", "one", "two", "three", "four", "five",
+                                                    "six", "seven", "eight", "nine"}  # 99 is two presses
+        once = single and bool(name) and not keypad and (text_control((px, py)) or (0,))[0] != UIA_EDIT
+        if once:
+            self.pressed_info = (name, time.monotonic())
+        overlay = self.overlay
+        if overlay is None or not overlay.ok:
+            self._real_click(px, py, button, clicks)
+            self.pressed_at = (px, py) if once else None
+            return None
+        time.sleep(overlay.glide(px, py, f"Wind: {name[:30]}" if name else "Wind"))
+        if button == "left" and clicks == 1 and name and invoke_at(px, py, name):
+            self.pressed_at = (px, py) if once else None
+            self._log("pressed without moving your mouse")
+            return None
+        # Borrow the mouse, say so beside it, and put it back.
+        before = get_cursor_position()
+        overlay.borrowing(True)
+        try:
+            time.sleep(0.25)
+            self._real_click(px, py, button, clicks)
+            time.sleep(0.15)
+            if before and get_cursor_position() == (px, py):  # you have not moved it since
+                send_mouse_move(*before)
+        finally:
+            overlay.borrowing(False)
+        self.pressed_at = (px, py) if once else None
+        return None
+
+    def _real_click(self, px: int, py: int, button: str, clicks: int) -> None:
+        with click_through_island(px, py):  # never click Wind's own bar (it has a quit button)
+            if sys.platform == "win32" and send_mouse_click(px, py, button, clicks):
+                return
+            self._ensure_pg().click(px, py, clicks=clicks, interval=0.03, button=button, duration=0.0)
+
+    async def _mark(self, kind: str, points: list, label: str) -> dict:
+        if self.dry_run:
+            return OK
+        if self.overlay is None or not self.overlay.annotate(kind, points, label[:80]):
+            return {"ok": False, "error": "drawing on the screen is unavailable"}
+        return {"ok": True, "result": "ok", "note": "Drawn for the user. It will not appear in your screenshots."}
+
+    async def _do_point_at(self, a: dict) -> dict:
+        self._log(f"point at {a.get('label', '')!r}")
+        return await self._mark("point", [self._px(a)], str(a.get("label", "")))
+
+    async def _do_draw_box(self, a: dict) -> dict:
+        corners = [self._px(a, "x1", "y1"), self._px(a, "x2", "y2")]
+        self._log(f"box {a.get('label', '')!r}")
+        return await self._mark("box", corners, str(a.get("label", "")))
+
+    async def _do_clear_marks(self, _a: dict) -> dict:
+        if self.overlay is not None:
+            self.overlay.clear()
+        return OK
 
     def _check_click_target_sync(self) -> dict | None:
         """Reject raw clicks on Wind's own window or when foreground mismatches _expected_window."""
@@ -201,7 +277,10 @@ class Hands:
             blocked = await asyncio.to_thread(self._check_click_target_sync)
             if blocked is not None:
                 return blocked
-            await asyncio.to_thread(self._click_sync, px, py, button, clicks)
+            if await asyncio.to_thread(self._click_sync, px, py, button, clicks) == "held":
+                return {"ok": True, "result": "already_pressed", "note": "Not clicked again: that control was already "
+                    "pressed, and the screen may look unchanged. Only if the user asked for another press, "
+                    "call the same click once more."}
             fg = await asyncio.to_thread(get_foreground_window_title)
             return {
                 "ok": True,
@@ -270,7 +349,10 @@ class Hands:
         self._log(f"click id #{target_id}" + (f" ({ename!r})" if ename else ""))
         if self.dry_run:
             return {"ok": True, "result": "ok", "action": f"click_id:{target_id}", "clicked": target}
-        await asyncio.to_thread(self._click_sync, px, py, button, clicks)
+        if await asyncio.to_thread(self._click_sync, px, py, button, clicks, ename) == "held":
+            return {"ok": True, "result": "already_pressed", "note": "Not clicked again: that control was already "
+                    "pressed, and the screen may look unchanged. Only if the user asked for another press, "
+                    "call the same click once more."}
         fg = await asyncio.to_thread(get_foreground_window_title)
         return {
             "ok": True,
@@ -412,7 +494,16 @@ class Hands:
         if target.get("type") in {"ListItem", "DataItem"} and int(target.get("w", 0)) > 350:
             click_target["x"] = max(0, int(target["x"]) - int(target["w"]) // 4)
         px, py = self._px(click_target)
-        await asyncio.to_thread(self._click_sync, px, py, button, clicks)
+        label = str(target.get("name", ""))
+        if await asyncio.to_thread(self._click_sync, px, py, button, clicks, label) == "held":
+            return {"ok": True, "result": "already_pressed", "note": "Not clicked again: that control was already "
+                    "pressed, and the screen may look unchanged. Only if the user asked for another press, "
+                    "call the same click once more."}
+        if self.pressed_info[0] == label and self.pressed_at == (px, py):
+            fg = await asyncio.to_thread(get_foreground_window_title)
+            return {"ok": True, "found": True, "result": "pressed", "action": f"click_element:{name}",
+                    "foreground_window": fg, "note": "The press was delivered. It is done even if the "
+                    "screen looks unchanged. Do not click it again."}
         fg = await asyncio.to_thread(get_foreground_window_title)
         return {
             "ok": True,
@@ -530,10 +621,53 @@ class Hands:
             pv = await asyncio.to_thread(self._check_protected_view_sync)
             if pv is not None:
                 return pv
+            if not await asyncio.to_thread(self._focus_clicked_field):
+                self._log("not typed: the text box would not take the keyboard")
+                return {"ok": False, "error": "text_box_not_focused",
+                        "hint": "Nothing was typed. Click inside the text box, then type again."}
+            # digits and operators are fine on a focused button (Calculator takes them as keys)
+            keys_only = bool(re.fullmatch(r"[\d\s+\-*/=.,()%]+", text))
+            focus = None if keys_only else await asyncio.to_thread(focused_non_text_control)
+            if focus:
+                self._log(f"not typed: the keyboard is on {focus}")
+                return {"ok": False, "error": "focus_is_not_a_text_field", "focused": focus,
+                        "hint": "Nothing was typed. Click the text field first, then type again."}
+            checkable = self.last_click and text and not enter and "\t" not in text and "\n" not in text
+            before = await asyncio.to_thread(text_control) if checkable else None
             await asyncio.to_thread(self._type_sync, text, enter)
+            if before and before[0] == UIA_EDIT and before[1] is not None:
+                for _ in range(6):  # masks and slow apps may change the text, so only "nothing changed" fails
+                    await asyncio.sleep(0.1)
+                    after = await asyncio.to_thread(text_control)
+                    if not after or after[1] != before[1] or text.casefold() in before[1].casefold():
+                        break
+                else:
+                    self._log("the text did not show up in the box")
+                    return {"ok": False, "error": "text_did_not_appear",
+                            "hint": "Click inside the text box, then type again. Do not say it was typed."}
             fg = await asyncio.to_thread(get_foreground_window_title)
             return {"ok": True, "result": "ok", "action": "type_text", "length": len(text), "foreground_window": fg}
         return OK
+
+    def _moved_on(self) -> None:
+        self.pressed_at = self.last_click = None
+
+    def _focus_clicked_field(self) -> bool:
+        """If the last click was on a text box, make sure the keyboard is really in it."""
+        at = self.last_click
+        if not at or time.monotonic() - self.clicked_when > 15:
+            return True
+        target = text_control(at)
+        if not target or target[0] != UIA_EDIT:
+            return True
+        for _ in range(2):
+            if focus_is_at(at):
+                return True
+            self._log("the text box does not have the keyboard, clicking it again")
+            self._real_click(at[0], at[1], "left", 1)
+            time.sleep(0.2)
+        focused = text_control()  # combo boxes hand focus to an inner box
+        return bool(focused and focused[0] == UIA_EDIT)
 
     def _type_sync(self, text: str, enter: bool) -> None:
         if text:
@@ -578,6 +712,7 @@ class Hands:
         return keys
 
     async def _do_hotkey(self, a: dict) -> dict:
+        self._moved_on()
         keys = self.parse_keys(str(a.get("keys", "")))
         if not keys or len(keys) > 4:
             return {"error": "give 1 to 4 keys joined with +"}
@@ -617,6 +752,7 @@ class Hands:
         return OK
 
     async def _do_scroll(self, a: dict) -> dict:
+        self._moved_on()
         direction = str(a.get("direction", "down")).lower()
         if direction not in {"up", "down"}:
             return {"error": "direction must be up or down"}
@@ -631,6 +767,7 @@ class Hands:
         return OK
 
     async def _do_open_app(self, a: dict) -> dict:
+        self._moved_on()
         name = str(a.get("name", "")).strip()
         is_url = bool(URL_RE.match(name))
         if not (is_url or APP_NAME_RE.match(name)):
@@ -677,6 +814,7 @@ class Hands:
         return OK
 
     async def _do_focus_window(self, a: dict) -> dict:
+        self._moved_on()
         title = str(a.get("title", "")).strip()
         if not title:
             return {"error": "title is required"}
