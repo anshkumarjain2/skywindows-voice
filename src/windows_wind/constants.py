@@ -10,9 +10,10 @@ SPEAKER_RATE = 24_000  # and sends 24 kHz mono PCM16 back
 MIC_CHUNK_MS = 20  # 20 ms chunks keep capture latency low
 MAX_FRAME_WIDTH = 800  # smaller JPEGs upload faster while UI Automation handles precision
 JPEG_QUALITY = 58
-MIN_FRAME_GAP = 0.35  # pacing between background frames
-ACTION_FRAME_GAP = 0.05  # minimum gap before a forced post-action frame
-LIVE_FRAME_GAP = 0.65  # continuous live-stream interval while active (paused mid-response)
+# Google accepts at most 1 frame a second; more than that and replies fell far behind.
+MIN_FRAME_GAP = 1.0  # pacing between background frames
+ACTION_FRAME_GAP = 1.0  # minimum gap before a forced post-action frame
+LIVE_FRAME_GAP = 1.0  # continuous live-stream interval while active (paused mid-response)
 LIVE_HEARTBEAT_GAP = 3.00  # periodic refresh while hands-free talking is on so model never loses visual context
 IDLE_FRAME_GAP = 2.00  # slower live-stream interval when idle
 ACTIVE_WINDOW = 15.0  # seconds after talking or acting during which changed frames are sent

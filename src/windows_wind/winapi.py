@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 from functools import lru_cache
 import json
@@ -1323,3 +1324,259 @@ def get_ui_elements(
     for idx, item in enumerate(results, 1):
         item["id"] = idx
     return results
+
+
+def WinDLL_user32():
+    """A private user32 with the few signatures the overlay needs."""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+
+    def cursor_pos():
+        point = wintypes.POINT()
+        return (point.x, point.y) if user32.GetCursorPos(ctypes.byref(point)) else None
+
+    user32.cursor_pos = cursor_pos
+    return user32
+
+
+def get_cursor_position() -> tuple[int, int] | None:
+    return WinDLL_user32().cursor_pos() if sys.platform == "win32" else None
+
+
+def invoke_at(x: int, y: int, name: str) -> bool:
+    """Press the control at a screen point through UI Automation, without moving the mouse.
+
+    Only acts when the control found there carries the expected name. Returns False
+    when the app offers no way to do this, so the caller can use a real click.
+    """
+    if sys.platform != "win32" or not name.strip():
+        return False
+    from ctypes import wintypes
+
+    ctx = _uia_ctx()
+    ole32, PPPVOID = ctx["ole32"], ctx["PPPVOID"]
+    method = ctypes.WINFUNCTYPE
+    ptr_out = ctypes.POINTER(ctypes.c_void_p)
+
+    def vtable(obj):
+        return ctypes.cast(obj, PPPVOID).contents
+
+    def release(obj):
+        if obj.value:
+            ctx["Release"](vtable(obj)[2])(obj)
+
+    ole32.CoInitializeEx(None, 2)
+    uia, element = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if ole32.CoCreateInstance(
+            ctypes.byref(ctx["clsid"]), None, 1, ctypes.byref(ctx["iid"]), ctypes.byref(uia)
+        ) or not uia.value:
+            return False
+        from_point = method(ctypes.HRESULT, ctypes.c_void_p, wintypes.POINT, ptr_out)(vtable(uia)[7])
+        from_point(uia, wintypes.POINT(x, y), ctypes.byref(element))
+        if not element.value:
+            return False
+        bstr = ctypes.c_void_p()
+        get_name = ctx["GetBstr"](vtable(element)[23])
+        get_name(element, ctypes.byref(bstr))
+        found = (ctypes.wstring_at(bstr.value) if bstr.value else "").strip()
+        if bstr.value:
+            ctx["oleaut32"].SysFreeString(bstr)
+        if found.lower() != name.strip().lower():
+            return False
+        get_pattern = method(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, ptr_out)(vtable(element)[16])
+        kind = ctypes.c_int(0)
+        ctx["GetInt"](vtable(element)[21])(element, ctypes.byref(kind))
+        for pattern_id in (10000, 10010, 10015):  # Invoke, SelectionItem, Toggle
+            pattern = ctypes.c_void_p()
+            get_pattern(element, pattern_id, ctypes.byref(pattern))
+            if pattern.value:
+                try:
+                    if pattern_id == 10010 and kind.value not in (50013, 50019):  # select only radios and tabs;
+                        continue  # rows and results need a real click to open
+                    try:
+                        method(ctypes.HRESULT, ctypes.c_void_p)(vtable(pattern)[3])(pattern)
+                    except OSError:
+                        pass  # it may still have run (a dialog can time the call out)
+                    return True
+                finally:
+                    release(pattern)
+        return False
+    except OSError:
+        return False
+    finally:
+        release(element)
+        release(uia)
+        ole32.CoUninitialize()
+
+
+_NOT_FOR_TEXT = {50000: "button", 50002: "check box", 50005: "link", 50013: "radio button", 50031: "split button"}
+
+
+def focused_non_text_control() -> str | None:
+    """Describe the focused control if it is one that cannot take typed text, else None."""
+    if sys.platform != "win32":
+        return None
+    ctx = _uia_ctx()
+    ole32, PPPVOID = ctx["ole32"], ctx["PPPVOID"]
+    ptr_out = ctypes.POINTER(ctypes.c_void_p)
+
+    def vtable(obj):
+        return ctypes.cast(obj, PPPVOID).contents
+
+    ole32.CoInitializeEx(None, 2)
+    uia, element = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if ole32.CoCreateInstance(
+            ctypes.byref(ctx["clsid"]), None, 1, ctypes.byref(ctx["iid"]), ctypes.byref(uia)
+        ) or not uia.value:
+            return None
+        ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ptr_out)(vtable(uia)[8])(uia, ctypes.byref(element))
+        if not element.value:
+            return None
+        kind = ctypes.c_int(0)
+        ctx["GetInt"](vtable(element)[21])(element, ctypes.byref(kind))
+        if kind.value not in _NOT_FOR_TEXT:
+            return None
+        bstr = ctypes.c_void_p()
+        ctx["GetBstr"](vtable(element)[23])(element, ctypes.byref(bstr))
+        name = ctypes.wstring_at(bstr.value) if bstr.value else ""
+        if bstr.value:
+            ctx["oleaut32"].SysFreeString(bstr)
+        return f"the {name!r} {_NOT_FOR_TEXT[kind.value]}"
+    except OSError:
+        return None
+    finally:
+        for obj in (element, uia):
+            if obj.value:
+                ctx["Release"](vtable(obj)[2])(obj)
+        ole32.CoUninitialize()
+
+
+UIA_EDIT = 50004
+
+
+def text_control(point: tuple[int, int] | None = None) -> tuple[int, str | None] | None:
+    """(control type, current text) of the control at `point`, or of the focused one if no point."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    ctx = _uia_ctx()
+    ole32, PPPVOID = ctx["ole32"], ctx["PPPVOID"]
+    ptr_out = ctypes.POINTER(ctypes.c_void_p)
+
+    def vtable(obj):
+        return ctypes.cast(obj, PPPVOID).contents
+
+    ole32.CoInitializeEx(None, 2)
+    uia, element, pattern = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if ole32.CoCreateInstance(
+            ctypes.byref(ctx["clsid"]), None, 1, ctypes.byref(ctx["iid"]), ctypes.byref(uia)
+        ) or not uia.value:
+            return None
+        if point is None:
+            ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ptr_out)(vtable(uia)[8])(uia, ctypes.byref(element))
+        else:
+            ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.POINT, ptr_out)(vtable(uia)[7])(
+                uia, wintypes.POINT(*point), ctypes.byref(element)
+            )
+        if not element.value:
+            return None
+        kind = ctypes.c_int(0)
+        ctx["GetInt"](vtable(element)[21])(element, ctypes.byref(kind))
+        value = None
+        ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_int, ptr_out)(vtable(element)[16])(
+            element, 10002, ctypes.byref(pattern)  # ValuePattern
+        )
+        if pattern.value:
+            bstr = ctypes.c_void_p()
+            ctx["GetBstr"](vtable(pattern)[4])(pattern, ctypes.byref(bstr))
+            value = ctypes.wstring_at(bstr.value) if bstr.value else ""
+            if bstr.value:
+                ctx["oleaut32"].SysFreeString(bstr)
+        return kind.value, value
+    except OSError:
+        return None
+    finally:
+        for obj in (pattern, element, uia):
+            if obj.value:
+                ctx["Release"](vtable(obj)[2])(obj)
+        ole32.CoUninitialize()
+
+
+def focus_is_at(point: tuple[int, int]) -> bool:
+    """Is the focused control the very one under `point`?"""
+    if sys.platform != "win32":
+        return True
+    from ctypes import wintypes
+
+    ctx = _uia_ctx()
+    ole32, PPPVOID = ctx["ole32"], ctx["PPPVOID"]
+    ptr_out = ctypes.POINTER(ctypes.c_void_p)
+
+    def vtable(obj):
+        return ctypes.cast(obj, PPPVOID).contents
+
+    ole32.CoInitializeEx(None, 2)
+    uia, there, focused = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if ole32.CoCreateInstance(
+            ctypes.byref(ctx["clsid"]), None, 1, ctypes.byref(ctx["iid"]), ctypes.byref(uia)
+        ) or not uia.value:
+            return False
+        ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.POINT, ptr_out)(vtable(uia)[7])(
+            uia, wintypes.POINT(*point), ctypes.byref(there)
+        )
+        ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ptr_out)(vtable(uia)[8])(uia, ctypes.byref(focused))
+        if not there.value or not focused.value:
+            return False
+        same = ctypes.c_int(0)
+        ctypes.WINFUNCTYPE(
+            ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+        )(vtable(uia)[3])(uia, there, focused, ctypes.byref(same))  # CompareElements
+        return bool(same.value)
+    except OSError:
+        return False
+    finally:
+        for obj in (there, focused, uia):
+            if obj.value:
+                ctx["Release"](vtable(obj)[2])(obj)
+        ole32.CoUninitialize()
+
+
+@contextlib.contextmanager
+def click_through_island(x: int, y: int):
+    """Let a click pass through Wind's own bar if the target is underneath it."""
+    hwnd = style = None
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        hwnd = user32.FindWindowW(None, ISLAND_WINDOW_TITLE)
+        rect = wintypes.RECT()
+        if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rect)) and (
+            rect.left <= x < rect.right and rect.top <= y < rect.bottom
+        ):
+            style = user32.GetWindowLongW(hwnd, -20)
+            user32.SetWindowLongW(hwnd, -20, style | 0x00080000 | 0x00000020)
+    try:
+        yield
+    finally:
+        if style is not None:
+            time.sleep(0.05)
+            user32.SetWindowLongW(hwnd, -20, style)

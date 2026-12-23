@@ -158,6 +158,9 @@ class DynamicIsland:
         self._cur_h = float(self.IDLE_H)
         self._cur_r = float(self.IDLE_R)
         self._bars = [0.18] * 9
+        self._held = ("idle", 0.0, 0.0, 0.0)
+        self._hold_until = 0.0
+        self._press_at = (0, 0)
         self._user_pos: tuple[int, int] | None = None
         self._drag_offset: tuple[int, int] | None = None
         self._drag_moved = False
@@ -433,6 +436,7 @@ class DynamicIsland:
                 user32.GetWindowRect(hwnd, ctypes.byref(rc))
                 self._drag_offset = (pt.x - rc.left, pt.y - rc.top)
                 self._drag_moved = False
+                self._press_at = (pt.x, pt.y)
                 user32.SetCapture(hwnd)
                 return 0
             if msg == 0x0200:  # WM_MOUSEMOVE
@@ -445,13 +449,13 @@ class DynamicIsland:
                 if self._drag_offset is not None:
                     pt = wintypes.POINT()
                     user32.GetCursorPos(ctypes.byref(pt))
+                    if not self._drag_moved and max(abs(pt.x - self._press_at[0]), abs(pt.y - self._press_at[1])) <= 4:
+                        return 0  # a shaky click is not a drag
+                    self._drag_moved = True
                     win_x = pt.x - self._drag_offset[0]
                     win_y = max(-self.SHADOW_PAD, pt.y - self._drag_offset[1])
                     pill_w = int(round(self._cur_w))
-                    prev_pos = self._user_pos
                     new_pos = (win_x + self.SHADOW_PAD + pill_w // 2, win_y + self.SHADOW_PAD)
-                    if prev_pos is None or abs(new_pos[0] - prev_pos[0]) > 3 or abs(new_pos[1] - prev_pos[1]) > 3:
-                        self._drag_moved = True
                     self._user_pos = new_pos
                     user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), win_x, win_y, 0, 0, 0x0001 | 0x0010 | 0x0040)
                 return 0
@@ -782,6 +786,15 @@ class DynamicIsland:
             tier = "idle"
             tw, th, tr = float(self.IDLE_W), float(self.IDLE_H), float(self.IDLE_R)
 
+        # Grow at once but shrink only once the smaller size has been wanted for a moment,
+        # so quick status changes do not make the bar pump in and out.
+        held = self._held
+        if th * tw >= held[2] * held[1] or state == "confirm" or now >= self._hold_until:
+            self._held = (tier, tw, th, tr)
+            self._hold_until = now + 1.5
+        else:
+            tier, tw, th, tr = held
+
         # Smooth 60 FPS spring interpolation (0.26 damping)
         self._cur_w += (tw - self._cur_w) * 0.26
         self._cur_h += (th - self._cur_h) * 0.26
@@ -933,7 +946,7 @@ class DynamicIsland:
                 else:
                     self._draw_wave(draw, pad + pw - 52, cy, 7, 5, accent, state, level, max_h=8.0)
 
-        else:
+        elif tier == "idle":
             # Tier 1: Minimal pure-black Dynamic Island capsule (top of reference image)
             cy = pad + ph // 2
             self._draw_orb(draw, pad + 20, cy, accent, level, active, r_core=4.2)
